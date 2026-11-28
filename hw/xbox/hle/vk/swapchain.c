@@ -140,6 +140,8 @@ static struct {
 
 /* Read by the Android debug overlay; each field is independently atomic. */
 static int g_nis_status[9];
+/* Value signaled after the last NIS-containing present command buffer. */
+static uint64_t g_nis_submit_value;
 static void nis_status(int index, int value)
 {
     __atomic_store_n(&g_nis_status[index], value, __ATOMIC_RELAXED);
@@ -147,6 +149,18 @@ static void nis_status(int index, int value)
 void hle_present_nis_status(int status[9])
 {
     for (unsigned i = 0; i < 9; i++) status[i] = __atomic_load_n(&g_nis_status[i], __ATOMIC_RELAXED);
+
+    /* status[2] is 1 once queue submission succeeds. Promote it to 2 only
+     * after the presenter's timeline confirms the whole command buffer ran. */
+    if (status[2] == 1) {
+        const uint64_t submitted = __atomic_load_n(&g_nis_submit_value, __ATOMIC_ACQUIRE);
+        uint64_t completed = 0;
+        if (submitted && g_ps.tl && T.vkGetSemaphoreCounterValue &&
+            T.vkGetSemaphoreCounterValue(g_hvk.dev, g_ps.tl, &completed) == VK_SUCCESS &&
+            completed >= submitted) {
+            status[2] = 2;
+        }
+    }
 }
 
 /* ---- shaders ---- */
@@ -1549,6 +1563,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
     bool nis_sharpen_only = false;
     bool nis_cas_after_area = false;
     nis_status(1, nis ? 1 : 0);
+    __atomic_store_n(&g_nis_submit_value, 0, __ATOMIC_RELEASE);
     nis_status(2, 0);
     nis_status(3, 0);
     nis_status(4, g_ps.have ? (int)g_ps.f.w : 0);
@@ -1778,6 +1793,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
             /* The output layout is now committed only if the queue accepted
              * the command buffer; a failed submit must not poison the tracker. */
             g_ps.nis_out_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            __atomic_store_n(&g_nis_submit_value, value, __ATOMIC_RELEASE);
             nis_status(2, 1);
         }
     } else {
