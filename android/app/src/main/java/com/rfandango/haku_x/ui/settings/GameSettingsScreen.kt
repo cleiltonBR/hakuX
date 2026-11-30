@@ -62,6 +62,7 @@ private val SECTIONS: List<Pair<Int, List<Overridable>>> = listOf(
   ),
   R.string.settings_section_graphics to listOf(
     Overridable(GameSetting.TEXTURE_DUMP, R.string.settings_texture_dump, ON_OFF, { it.textureDumpEnabled.toString() }, { onOff(it) }),
+    Overridable(GameSetting.CUSTOM_TEXTURES_ENABLED, R.string.settings_custom_textures, ON_OFF, { it.customTexturesEnabled.toString() }, { onOff(it) }),
     Overridable(GameSetting.RENDER_SCALE_HALF, R.string.settings_scale, SCALES.map { (it * 2).toString() }, { (it.renderScale * 2).toString() }, { scaleLabel((it.toInt() / 2).coerceIn(1, 8)) }),
     Overridable(GameSetting.FXAA, R.string.settings_fxaa, ON_OFF, { it.fxaa.toString() }, { onOff(it) }),
     Overridable(GameSetting.UPSCALE, R.string.settings_upscale, UPSCALERS, { it.upscaleFilter }, { stringResource(upscaleLabel(it)) }),
@@ -106,6 +107,18 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit) {
       values[GameSetting.CUSTOM_3D_COVER] = uri.toString()
     }
   }
+  val customTexturesFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    if (uri != null) {
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(
+          uri,
+          android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+      }
+      overrides[GameSetting.CUSTOM_TEXTURES_FOLDER] = uri.toString()
+      values[GameSetting.CUSTOM_TEXTURES_FOLDER] = uri.toString()
+    }
+  }
 
   SubScreen(
     title = stringResource(R.string.game_settings_title),
@@ -147,6 +160,29 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit) {
         }, modifier = Modifier.padding(horizontal = 16.dp)) { Text("Remover capa personalizada") }
       }
       Hint(stringResource(R.string.game_settings_desc))
+      Section("TEXTURAS PERSONALIZADAS")
+      ListItem(
+        headlineContent = { Text("Pasta PNG deste jogo") },
+        supportingContent = {
+          Text(
+            when {
+              values[GameSetting.CUSTOM_TEXTURES_FOLDER] != null -> "Pasta específica selecionada para este jogo"
+              prefs.customTexturesFolderUri != null -> "Usando a pasta global"
+              else -> "Nenhuma pasta global ou individual selecionada"
+            },
+          )
+        },
+        modifier = Modifier.clickable { customTexturesFolderPicker.launch(null) },
+      )
+      if (values[GameSetting.CUSTOM_TEXTURES_FOLDER] != null) {
+        TextButton(
+          onClick = {
+            overrides[GameSetting.CUSTOM_TEXTURES_FOLDER] = null
+            values[GameSetting.CUSTOM_TEXTURES_FOLDER] = null
+          },
+          modifier = Modifier.padding(horizontal = 16.dp),
+        ) { Text("Usar pasta global") }
+      }
       for ((section, items) in SECTIONS) {
         Section(stringResource(section))
         for (item in items) {
