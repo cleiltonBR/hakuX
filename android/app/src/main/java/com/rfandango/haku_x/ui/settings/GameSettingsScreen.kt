@@ -61,6 +61,7 @@ private val SECTIONS: List<Pair<Int, List<Overridable>>> = listOf(
     Overridable(GameSetting.ASPECT, R.string.settings_aspect, ASPECTS, { it.aspectRatio }, { stringResource(aspectLabel(it)) }),
   ),
   R.string.settings_section_graphics to listOf(
+    Overridable(GameSetting.TEXTURE_DUMP, R.string.settings_texture_dump, ON_OFF, { it.textureDumpEnabled.toString() }, { onOff(it) }),
     Overridable(GameSetting.RENDER_SCALE_HALF, R.string.settings_scale, SCALES.map { (it * 2).toString() }, { (it.renderScale * 2).toString() }, { scaleLabel((it.toInt() / 2).coerceIn(1, 8)) }),
     Overridable(GameSetting.FXAA, R.string.settings_fxaa, ON_OFF, { it.fxaa.toString() }, { onOff(it) }),
     Overridable(GameSetting.UPSCALE, R.string.settings_upscale, UPSCALERS, { it.upscaleFilter }, { stringResource(upscaleLabel(it)) }),
