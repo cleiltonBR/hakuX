@@ -264,40 +264,103 @@ static bool tex_desc(const uint32_t h5[5], HleResDesc *dp, HleResInfo *rip)
     return true;
 }
 
-/* Optional replacement loader for HakuX DDS dumps. Files are keyed by the
- * same NV2A texture object ID used by the dump: tex_ID_WxH_fFORMAT.dds.
- * The payload is already in the host upload format, so it bypasses guest
- * swizzle/conversion only after strict header and byte-size validation. */
-static bool tex_custom_dds(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
+/* PNG replacement loader for HakuX texture dumps. HakuX writes RGBA8 PNGs
+ * named with the same object ID, dimensions and upload format. Decode the
+ * base level into the backend's A8R8G8B8 byte order (BGRA). The original
+ * upload path remains the fallback for absent/unsupported PNGs. */
+#include <zlib.h>
+
+static uint32_t png_be32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
+           (uint32_t)p[2] << 8 | (uint32_t)p[3];
+}
+
+static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
                            uint32_t depth, uint32_t levels, uint32_t faces,
                            uint8_t *dst, uint32_t total)
 {
     const char *dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
-    if (!dir || !*dir) return false;
+    if (!dir || !*dir || !w || !h || depth != 1 || levels != 1 || faces != 1 ||
+        (fmt != HLE_XFMT_A8R8G8B8 && fmt != HLE_XFMT_LIN_A8R8G8B8)) return false;
+
     char path[PATH_MAX];
-    int n = snprintf(path, sizeof(path), "%s/tex_%08x_%ux%u_f%x.dds",
-                     dir, id, w, h, fmt);
+    int n = snprintf(path, sizeof(path), "%s/tex_%08x_%ux%u_f%x.png", dir, id, w, h, fmt);
     if (n <= 0 || (size_t)n >= sizeof(path)) return false;
+
     FILE *f = fopen(path, "rb");
     if (!f) return false;
-    uint8_t magic[4];
-    uint32_t dh[31];
-    bool ok = fread(magic, 1, 4, f) == 4 && !memcmp(magic, "DDS ", 4) &&
-              fread(dh, sizeof(dh), 1, f) == 1;
-    uint32_t dds_fmt = 0;
-    if (ok && (dh[0] != 124 || dh[2] != h || dh[3] != w)) ok = false;
-    if (ok && (dh[20] == 0x31545844) && fmt == HLE_XFMT_DXT1) dds_fmt = fmt;
-    else if (ok && dh[20] == 0x33545844 && fmt == HLE_XFMT_DXT3) dds_fmt = fmt;
-    else if (ok && dh[20] == 0x35545844 && fmt == HLE_XFMT_DXT5) dds_fmt = fmt;
-    else if (ok && (dh[19] & 0x40) && dh[21] == 32 &&
-             dh[22] == 0x00ff0000 && dh[23] == 0x0000ff00 &&
-             dh[24] == 0x000000ff && dh[25] == 0xff000000 &&
-             (fmt == HLE_XFMT_A8R8G8B8 || fmt == HLE_XFMT_LIN_A8R8G8B8)) dds_fmt = fmt;
-    if (ok && (!dds_fmt || (dh[6] ? dh[6] : 1) != levels ||
-               (dh[5] ? dh[5] : 1) != depth)) ok = false;
-    if (ok && fread(dst, 1, total, f) != total) ok = false;
-    if (fclose(f)) ok = false;
-    if (!ok) memset(dst, 0, total);
+    uint8_t sig[8];
+    static const uint8_t expected[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    bool ok = fread(sig, 1, sizeof(sig), f) == sizeof(sig) &&
+              memcmp(sig, expected, sizeof(sig)) == 0;
+    uint8_t *idat = NULL;
+    size_t idat_len = 0;
+    bool have_ihdr = false, have_iend = false;
+    while (ok && !have_iend) {
+        uint8_t ch[8];
+        if (fread(ch, 1, sizeof(ch), f) != sizeof(ch)) { ok = false; break; }
+        uint32_t len = png_be32(ch);
+        if (len > 64u * 1024u * 1024u) { ok = false; break; }
+        uint8_t *data = len ? malloc(len) : NULL;
+        uint8_t crcbuf[4];
+        if ((len && (!data || fread(data, 1, len, f) != len)) ||
+            fread(crcbuf, 1, 4, f) != 4) {
+            free(data); ok = false; break;
+        }
+        if (!memcmp(ch + 4, "IHDR", 4)) {
+            have_ihdr = len == 13 && png_be32(data) == w && png_be32(data + 4) == h &&
+                        data[8] == 8 && data[9] == 6 && data[10] == 0 &&
+                        data[11] == 0 && data[12] == 0;
+            if (!have_ihdr) ok = false;
+        } else if (!memcmp(ch + 4, "IDAT", 4)) {
+            if (len > SIZE_MAX - idat_len) ok = false;
+            else {
+                uint8_t *joined = realloc(idat, idat_len + len);
+                if (!joined && len) ok = false;
+                else {
+                    idat = joined;
+                    if (len) memcpy(idat + idat_len, data, len);
+                    idat_len += len;
+                }
+            }
+        } else if (!memcmp(ch + 4, "IEND", 4)) {
+            have_iend = len == 0;
+            if (!have_iend) ok = false;
+        } else if ((ch[4] & 0x20) == 0) {
+            ok = false;
+        }
+        free(data);
+    }
+    fclose(f);
+
+    size_t pixels = (size_t)w * h;
+    if (ok && (pixels > SIZE_MAX / 4 || pixels * 4 != total ||
+               pixels > (SIZE_MAX - h) / 4)) ok = false;
+    size_t raw_len = ok ? pixels * 4 + h : 0;
+    uint8_t *raw = ok ? malloc(raw_len) : NULL;
+    if (ok && (!have_ihdr || !have_iend || !idat || !raw)) ok = false;
+    if (ok) {
+        uLongf out_len = (uLongf)raw_len;
+        ok = uncompress(raw, &out_len, idat, (uLong)idat_len) == Z_OK &&
+             out_len == raw_len;
+    }
+    if (ok) {
+        const size_t stride = (size_t)w * 4;
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint8_t *row = raw + (size_t)y * (stride + 1);
+            if (row[0] != 0) { ok = false; break; }
+            uint8_t *out = dst + (size_t)y * stride;
+            for (uint32_t x = 0; x < w; ++x) {
+                out[x * 4 + 0] = row[1 + x * 4 + 2];
+                out[x * 4 + 1] = row[1 + x * 4 + 1];
+                out[x * 4 + 2] = row[1 + x * 4 + 0];
+                out[x * 4 + 3] = row[1 + x * 4 + 3];
+            }
+        }
+    }
+    free(raw);
+    free(idat);
     return ok;
 }
 
@@ -358,10 +421,9 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     if (off == HLE_ARENA_FULL) {
         return false;
     }
-    /* A matching HakuX DDS dump is already in the backend's upload
-     * representation. On mismatch or missing file, keep the original path. */
-    if (tex_custom_dds(id, oxfmt, d.w, d.h, depth, levels, faces, dst, total)) {
-        hle_log("hakuX-hle-front", "custom texture %08x loaded (%ux%u, fmt %x)",
+    /* A matching HakuX PNG dump replaces the base-level RGBA texture. */
+    if (tex_custom_png(id, oxfmt, d.w, d.h, depth, levels, faces, dst, total)) {
+        hle_log("hakuX-hle-front", "custom PNG texture %08x loaded (%ux%u, fmt %x)",
                 id, d.w, d.h, oxfmt);
         goto texture_ready;
     }
