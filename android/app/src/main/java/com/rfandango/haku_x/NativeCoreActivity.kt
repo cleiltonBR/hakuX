@@ -1702,7 +1702,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
      * killing this process so the export cannot be interrupted. */
     val dumpPrefs = AppPrefs(this)
     val dumpDestination = dumpPrefs.textureDumpFolderUri
-    if (dumpPrefs.textureDumpEnabled && dumpDestination != null) {
+    if (dumpDestination != null) {
       runCatching {
         com.rfandango.haku_x.data.Storage.exportTextureDumps(this, dumpDestination)
       }.onSuccess { count ->
