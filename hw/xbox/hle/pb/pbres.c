@@ -281,8 +281,7 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
                            uint8_t *dst, uint32_t total)
 {
     const char *dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
-    if (!dir || !*dir || !w || !h || depth != 1 || levels != 1 || faces != 1 ||
-        (fmt != HLE_XFMT_A8R8G8B8 && fmt != HLE_XFMT_LIN_A8R8G8B8)) return false;
+    if (!dir || !*dir || !w || !h || depth != 1 || levels != 1 || faces != 1) return false;
 
     char path[PATH_MAX];
     int n = snprintf(path, sizeof(path), "%s/tex_%08x_%ux%u_f%x.png", dir, id, w, h, fmt);
@@ -421,10 +420,23 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     if (off == HLE_ARENA_FULL) {
         return false;
     }
-    /* A matching HakuX PNG dump replaces the base-level RGBA texture. */
-    if (tex_custom_png(id, oxfmt, d.w, d.h, depth, levels, faces, dst, total)) {
-        hle_log("hakuX-hle-front", "custom PNG texture %08x loaded (%ux%u, fmt %x)",
-                id, d.w, d.h, oxfmt);
+    /* PNG replacements are decoded to linear A8R8G8B8, regardless of
+     * the guest texture's original format. Only single-level 2D images are
+     * replaced; mipmapped/cube/volume textures retain the guest upload. */
+    uint32_t png_total = d.w * d.h * 4;
+    uint8_t *png_dst = NULL;
+    uint32_t png_off = (depth == 1 && levels == 1 && faces == 1 &&
+                        d.w <= UINT32_MAX / 4 / d.h)
+                           ? arena_alloc(png_total, 16, &png_dst) : HLE_ARENA_FULL;
+    if (png_off != HLE_ARENA_FULL &&
+        tex_custom_png(id, oxfmt, d.w, d.h, depth, levels, faces, png_dst, png_total)) {
+        off = png_off;
+        dst = png_dst;
+        total = png_total;
+        oxfmt = HLE_XFMT_A8R8G8B8;
+        ofi = hle_fmt_info(oxfmt);
+        hle_log("hakuX-hle-front", "custom PNG texture %08x loaded (%ux%u)",
+                id, d.w, d.h);
         goto texture_ready;
     }
     uint32_t pos = 0;
