@@ -264,6 +264,43 @@ static bool tex_desc(const uint32_t h5[5], HleResDesc *dp, HleResInfo *rip)
     return true;
 }
 
+/* Optional replacement loader for HakuX DDS dumps. Files are keyed by the
+ * same NV2A texture object ID used by the dump: tex_ID_WxH_fFORMAT.dds.
+ * The payload is already in the host upload format, so it bypasses guest
+ * swizzle/conversion only after strict header and byte-size validation. */
+static bool tex_custom_dds(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
+                           uint32_t depth, uint32_t levels, uint32_t faces,
+                           uint8_t *dst, uint32_t total)
+{
+    const char *dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
+    if (!dir || !*dir) return false;
+    char path[PATH_MAX];
+    int n = snprintf(path, sizeof(path), "%s/tex_%08x_%ux%u_f%x.dds",
+                     dir, id, w, h, fmt);
+    if (n <= 0 || (size_t)n >= sizeof(path)) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint8_t magic[4];
+    uint32_t dh[31];
+    bool ok = fread(magic, 1, 4, f) == 4 && !memcmp(magic, "DDS ", 4) &&
+              fread(dh, sizeof(dh), 1, f) == 1;
+    uint32_t dds_fmt = 0;
+    if (ok && (dh[0] != 124 || dh[2] != h || dh[3] != w)) ok = false;
+    if (ok && (dh[20] == 0x31545844) && fmt == HLE_XFMT_DXT1) dds_fmt = fmt;
+    else if (ok && dh[20] == 0x33545844 && fmt == HLE_XFMT_DXT3) dds_fmt = fmt;
+    else if (ok && dh[20] == 0x35545844 && fmt == HLE_XFMT_DXT5) dds_fmt = fmt;
+    else if (ok && (dh[19] & 0x40) && dh[21] == 32 &&
+             dh[22] == 0x00ff0000 && dh[23] == 0x0000ff00 &&
+             dh[24] == 0x000000ff && dh[25] == 0xff000000 &&
+             (fmt == HLE_XFMT_A8R8G8B8 || fmt == HLE_XFMT_LIN_A8R8G8B8)) dds_fmt = fmt;
+    if (ok && (!dds_fmt || (dh[6] ? dh[6] : 1) != levels ||
+               (dh[5] ? dh[5] : 1) != depth)) ok = false;
+    if (ok && fread(dst, 1, total, f) != total) ok = false;
+    if (fclose(f)) ok = false;
+    if (!ok) memset(dst, 0, total);
+    return ok;
+}
+
 /* The texels of texture d (header words h5; P8: palette pal, npal entries)
  * unswizzled or converted into the arena as object id's image (HLE_OP_TEX);
  * false if they can't be (format, memory, arena). */
@@ -321,6 +358,13 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     if (off == HLE_ARENA_FULL) {
         return false;
     }
+    /* A matching HakuX DDS dump is already in the backend's upload
+     * representation. On mismatch or missing file, keep the original path. */
+    if (tex_custom_dds(id, oxfmt, d.w, d.h, depth, levels, faces, dst, total)) {
+        hle_log("hakuX-hle-front", "custom texture %08x loaded (%ux%u, fmt %x)",
+                id, d.w, d.h, oxfmt);
+        goto texture_ready;
+    }
     uint32_t pos = 0;
     for (uint32_t f = 0; f < faces; f++) {
         for (uint32_t l = 0; l < levels; l++) {
@@ -375,6 +419,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
             pos += n;
         }
     }
+texture_ready:
     /* Copy the completed upload into a bounded worker queue; disk I/O stays
      * off the render thread. */
     hle_tex_dump_submit(id, oxfmt, d.w, d.h, depth, levels, faces, dst, total);
