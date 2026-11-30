@@ -47,6 +47,15 @@ class AppPrefs(context: Context) {
     get() = sp.getBoolean(KEY_TEXTURE_DUMP_ENABLED, false)
     set(value) = sp.edit { putBoolean(KEY_TEXTURE_DUMP_ENABLED, value) }
 
+  /** Global custom PNG texture replacement switch and SAF source folder. */
+  var customTexturesEnabled: Boolean
+    get() = sp.getBoolean(KEY_CUSTOM_TEXTURES_ENABLED, false)
+    set(value) = sp.edit { putBoolean(KEY_CUSTOM_TEXTURES_ENABLED, value) }
+
+  var customTexturesFolderUri: Uri?
+    get() = sp.getString(KEY_CUSTOM_TEXTURES_FOLDER, null)?.let(Uri::parse)
+    set(value) = sp.edit { if (value == null) remove(KEY_CUSTOM_TEXTURES_FOLDER) else putString(KEY_CUSTOM_TEXTURES_FOLDER, value.toString()) }
+
   /** dds, png or both. */
   var textureDumpFormat: String
     get() = sp.getString(KEY_TEXTURE_DUMP_FORMAT, TEXTURE_DUMP_DDS)?.takeIf { it in TEXTURE_DUMP_FORMATS } ?: TEXTURE_DUMP_DDS
@@ -357,6 +366,8 @@ class AppPrefs(context: Context) {
     private const val KEY_TEXTURE_DUMP_FOLDER = "texture_dump_folder_uri"
     private const val KEY_TEXTURE_DUMP_ENABLED = "texture_dump_enabled"
     private const val KEY_TEXTURE_DUMP_FORMAT = "texture_dump_format"
+    private const val KEY_CUSTOM_TEXTURES_ENABLED = "custom_textures_enabled"
+    private const val KEY_CUSTOM_TEXTURES_FOLDER = "custom_textures_folder_uri"
     const val TEXTURE_DUMP_DDS = "dds"
     const val TEXTURE_DUMP_PNG = "png"
     const val TEXTURE_DUMP_BOTH = "both"
