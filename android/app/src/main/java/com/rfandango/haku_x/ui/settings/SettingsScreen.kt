@@ -462,6 +462,27 @@ fun SettingsScreen(
         modifier = Modifier.clickable { pickTextureDumpFolder.launch(textureDumpFolder) },
       )
       ListItem(
+        headlineContent = { Text("Exportar capturas para a pasta selecionada") },
+        supportingContent = { Text("Copia os DDS gerados para a pasta acessível pelo gerenciador de arquivos.") },
+        modifier = Modifier.clickable {
+          val destination = textureDumpFolder
+          if (destination == null) {
+            Toast.makeText(context, "Selecione primeiro uma pasta de destino.", Toast.LENGTH_SHORT).show()
+          } else {
+            scope.launch {
+              runCatching { withContext(Dispatchers.IO) { Storage.exportTextureDumps(context, destination) } }
+                .onSuccess { count ->
+                  val message = if (count > 0) "$count textura(s) exportada(s)." else "Nenhuma captura encontrada. Inicie um jogo com o dump ativado."
+                  Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+                .onFailure { error ->
+                  Toast.makeText(context, "Falha ao exportar: " + (error.message ?: "erro desconhecido"), Toast.LENGTH_LONG).show()
+                }
+            }
+          }
+        },
+      )
+      ListItem(
         headlineContent = { Text("Formato de exportação") },
         supportingContent = {
           Text(when (textureDumpFormat) {

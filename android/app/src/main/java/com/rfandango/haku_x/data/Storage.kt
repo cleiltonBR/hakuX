@@ -69,5 +69,38 @@ object Storage {
     }
   }
 
+  /** Copy native DDS captures from private app storage to the user-picked SAF folder. */
+  fun exportTextureDumps(context: Context, treeUri: Uri): Int {
+    val source = java.io.File(context.filesDir, "texture-dumps")
+    if (!source.isDirectory) return 0
+    val root = DocumentFile.fromTreeUri(context, treeUri)
+      ?: throw IllegalStateException("A pasta de destino não está disponível")
+    if (!root.exists() || !root.isDirectory || !root.canWrite()) {
+      throw IllegalStateException("Sem permissão de gravação na pasta selecionada")
+    }
+    var copied = 0
+    source.walkTopDown().filter { it.isFile }.sortedBy { it.relativeTo(source).path }.forEach { file ->
+      val relative = file.relativeTo(source)
+      var parent = root
+      relative.parentFile?.let { relativeParent ->
+        relativeParent.toPath().forEach { segment ->
+          val name = segment.toString()
+          parent = parent.findFile(name)?.takeIf { it.isDirectory }
+            ?: parent.createDirectory(name)
+            ?: throw IllegalStateException("Não foi possível criar a pasta " + name)
+        }
+      }
+      parent.findFile(file.name)?.delete()
+      val target = parent.createFile("application/octet-stream", file.name)
+        ?: throw IllegalStateException("Não foi possível criar " + file.name)
+      context.contentResolver.openOutputStream(target.uri, "w").use { output ->
+        if (output == null) throw IllegalStateException("Não foi possível abrir " + file.name)
+        file.inputStream().use { input -> input.copyTo(output) }
+      }
+      copied++
+    }
+    return copied
+  }
+
   private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
 }
