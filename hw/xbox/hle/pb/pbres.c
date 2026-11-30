@@ -276,16 +276,33 @@ static uint32_t png_be32(const uint8_t *p)
            (uint32_t)p[2] << 8 | (uint32_t)p[3];
 }
 
+static bool tex_custom_png_path(char *path, size_t path_size,
+                                  uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
+{
+    const char *dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
+    if (!dir || !*dir || !path || !path_size) return false;
+    int n = snprintf(path, path_size, "%s/tex_%08x_%ux%u_f%x.png", dir, id, w, h, fmt);
+    return n > 0 && (size_t)n < path_size;
+}
+
+static bool tex_custom_png_exists(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
+{
+    char path[PATH_MAX];
+    if (!tex_custom_png_path(path, sizeof(path), id, fmt, w, h)) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
+
 static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
                            uint32_t depth, uint32_t levels, uint32_t faces,
                            uint8_t *dst, uint32_t total)
 {
-    const char *dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
-    if (!dir || !*dir || !w || !h || depth != 1 || levels != 1 || faces != 1) return false;
+    if (!w || !h || depth != 1 || levels != 1 || faces != 1) return false;
 
     char path[PATH_MAX];
-    int n = snprintf(path, sizeof(path), "%s/tex_%08x_%ux%u_f%x.png", dir, id, w, h, fmt);
-    if (n <= 0 || (size_t)n >= sizeof(path)) return false;
+    if (!tex_custom_png_path(path, sizeof(path), id, fmt, w, h)) return false;
 
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -435,33 +452,33 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
                  MAX(depth >> l, 1u);
     }
     total *= faces;
+    /* Try the replacement before reserving the guest upload. This avoids
+     * consuming arena space for both copies, and avoids any extra allocation
+     * for the overwhelmingly common case where no replacement PNG exists. */
+    uint32_t png_total = 0;
+    bool png_size_ok = depth == 1 && levels == 1 && faces == 1 && d.w && d.h &&
+                       d.w <= UINT32_MAX / 4 / d.h;
+    if (png_size_ok && tex_custom_png_exists(id, oxfmt, d.w, d.h)) {
+        png_total = d.w * d.h * 4;
+        uint8_t *png_dst = NULL;
+        uint32_t png_off = arena_alloc(png_total, 16, &png_dst);
+        if (png_off != HLE_ARENA_FULL &&
+            tex_custom_png(id, oxfmt, d.w, d.h, depth, levels, faces, png_dst, png_total)) {
+            off = png_off;
+            dst = png_dst;
+            total = png_total;
+            oxfmt = HLE_XFMT_A8R8G8B8;
+            ofi = hle_fmt_info(oxfmt);
+            hle_log("hakuX-hle-front", "custom PNG texture %08x loaded (%ux%u)",
+                    id, d.w, d.h);
+            goto texture_ready;
+        }
+    }
+
     uint8_t *dst;
     uint32_t off = arena_alloc(total, 16, &dst);
     if (off == HLE_ARENA_FULL) {
         return false;
-    }
-    /* PNG replacements are decoded to linear A8R8G8B8, regardless of
-     * the guest texture's original format. Only single-level 2D images are
-     * replaced; mipmapped/cube/volume textures retain the guest upload. */
-    uint32_t png_total = 0;
-    uint8_t *png_dst = NULL;
-    bool png_size_ok = depth == 1 && levels == 1 && faces == 1 && d.w && d.h &&
-                       d.w <= UINT32_MAX / 4 / d.h;
-    uint32_t png_off = HLE_ARENA_FULL;
-    if (png_size_ok) {
-        png_total = d.w * d.h * 4;
-        png_off = arena_alloc(png_total, 16, &png_dst);
-    }
-    if (png_off != HLE_ARENA_FULL &&
-        tex_custom_png(id, oxfmt, d.w, d.h, depth, levels, faces, png_dst, png_total)) {
-        off = png_off;
-        dst = png_dst;
-        total = png_total;
-        oxfmt = HLE_XFMT_A8R8G8B8;
-        ofi = hle_fmt_info(oxfmt);
-        hle_log("hakuX-hle-front", "custom PNG texture %08x loaded (%ux%u)",
-                id, d.w, d.h);
-        goto texture_ready;
     }
     uint32_t pos = 0;
     for (uint32_t f = 0; f < faces; f++) {
