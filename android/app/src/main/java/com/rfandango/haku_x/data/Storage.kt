@@ -69,7 +69,7 @@ object Storage {
     }
   }
 
-  /** Copy native DDS captures from private app storage to the user-picked SAF folder. */
+  /** Copy native DDS/PNG captures from the native staging folder to the user-picked SAF folder. */
   fun exportTextureDumps(context: Context, treeUri: Uri): Int {
     val source = java.io.File(context.filesDir, "texture-dumps")
     if (!source.isDirectory) return 0
