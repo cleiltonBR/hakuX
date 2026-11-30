@@ -109,6 +109,8 @@ fun SettingsScreen(
   var textureDumpEnabled by remember { mutableStateOf(prefs.textureDumpEnabled) }
   var textureDumpFolder by remember { mutableStateOf(prefs.textureDumpFolderUri) }
   var textureDumpFormat by remember { mutableStateOf(prefs.textureDumpFormat) }
+  var customTexturesEnabled by remember { mutableStateOf(prefs.customTexturesEnabled) }
+  var customTexturesFolder by remember { mutableStateOf(prefs.customTexturesFolderUri) }
   var textureDumpFormatDialog by remember { mutableStateOf(false) }
   var replacing by remember { mutableStateOf<Uri?>(null) }     /* the folder a pick replaces; null: adds */
   var removing by remember { mutableStateOf<Uri?>(null) }
@@ -195,6 +197,15 @@ fun SettingsScreen(
       Storage.persistPermission(context, uri)
       textureDumpFolder = uri
       prefs.textureDumpFolderUri = uri
+      if (old != null && old != uri) Storage.releasePermission(context, old)
+    }
+  }
+  val pickCustomTexturesFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+    if (uri != null) {
+      val old = customTexturesFolder
+      Storage.persistPermission(context, uri)
+      customTexturesFolder = uri
+      prefs.customTexturesFolderUri = uri
       if (old != null && old != uri) Storage.releasePermission(context, old)
     }
   }
@@ -540,6 +551,17 @@ fun SettingsScreen(
 
       if (selectedSettingsCategory == "graphics") {
       Section(stringResource(R.string.settings_section_graphics))
+      SwitchItem(
+        title = "Carregar texturas personalizadas (PNG)",
+        summary = "Substitui texturas do jogo por arquivos PNG da pasta selecionada. Aplicado ao iniciar o jogo.",
+        checked = customTexturesEnabled,
+        onChange = { customTexturesEnabled = it; prefs.customTexturesEnabled = it },
+      )
+      ListItem(
+        headlineContent = { Text("Pasta de texturas personalizadas") },
+        supportingContent = { Text(customTexturesFolder?.let { Storage.folderLabel(context, it) } ?: "Nenhuma pasta selecionada") },
+        modifier = Modifier.clickable { pickCustomTexturesFolder.launch(customTexturesFolder) },
+      )
       ListItem(
         headlineContent = { Text("Lossless Scaling · Frame Generation") },
         supportingContent = {
