@@ -702,7 +702,7 @@ fun SettingsScreen(
   if (textureDumpFormatDialog) {
     ChoiceDialog(
       title = "Formato de exportação",
-      options = listOf(AppPrefs.TEXTURE_DUMP_DDS to "DDS"),
+      options = listOf(AppPrefs.TEXTURE_DUMP_DDS to "DDS", AppPrefs.TEXTURE_DUMP_PNG to "PNG", AppPrefs.TEXTURE_DUMP_BOTH to "DDS + PNG"),
       current = textureDumpFormat,
       onPick = { textureDumpFormat = it; prefs.textureDumpFormat = it; textureDumpFormatDialog = false },
       onDismiss = { textureDumpFormatDialog = false },

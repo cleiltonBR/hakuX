@@ -628,6 +628,9 @@ EXPORT int SDL_main(int argc, char *argv[])
             setenv("HAKUX_TEXTURE_DUMP_DIR", argv[i] + 12, 1);
             nc_log("hakuX-app", "texture dump enabled: %s", argv[i] + 12);
         }
+        if (!strncmp(argv[i], "texdump_format=", 15) && argv[i][15]) {
+            setenv("HAKUX_TEXTURE_DUMP_FORMAT", argv[i] + 15, 1);
+        }
         if (!strcmp(argv[i], "padinput=sdl")) {
             g_sdl_pads = true;
         }

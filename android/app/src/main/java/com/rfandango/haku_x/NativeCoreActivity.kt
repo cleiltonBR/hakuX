@@ -323,9 +323,10 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     val prefs = AppPrefs(this)
     val settings = RunSettings(prefs, gameOverrides())
     /* Native capture is opt-in globally, with a per-game override. */
-    if (settings.textureDumpEnabled && prefs.textureDumpFormat == AppPrefs.TEXTURE_DUMP_DDS) {
+    if (settings.textureDumpEnabled) {
       val dumpDir = File(filesDir, "texture-dumps/${gameKey()}").apply { mkdirs() }
       args += "texdump_dir=${dumpDir.absolutePath}"
+      args += "texdump_format=${prefs.textureDumpFormat}"
     }
     /* Every frame presented at once, no vblank wait: on by default. */
     if (settings.uncapped) {

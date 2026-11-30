@@ -49,7 +49,7 @@ class AppPrefs(context: Context) {
 
   /** dds, png or both. */
   var textureDumpFormat: String
-    get() = TEXTURE_DUMP_DDS
+    get() = sp.getString(KEY_TEXTURE_DUMP_FORMAT, TEXTURE_DUMP_DDS)?.takeIf { it in TEXTURE_DUMP_FORMATS } ?: TEXTURE_DUMP_DDS
     set(value) = sp.edit { putString(KEY_TEXTURE_DUMP_FORMAT, value.takeIf { it in TEXTURE_DUMP_FORMATS } ?: TEXTURE_DUMP_DDS) }
 
   /** Destination chosen for games downloaded from the integrated store. */
