@@ -455,6 +455,8 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     /* Try the replacement before reserving the guest upload. This avoids
      * consuming arena space for both copies, and avoids any extra allocation
      * for the overwhelmingly common case where no replacement PNG exists. */
+    uint8_t *dst = NULL;
+    uint32_t off = HLE_ARENA_FULL;
     uint32_t png_total = 0;
     bool png_size_ok = depth == 1 && levels == 1 && faces == 1 && d.w && d.h &&
                        d.w <= UINT32_MAX / 4 / d.h;
@@ -475,8 +477,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
         }
     }
 
-    uint8_t *dst;
-    uint32_t off = arena_alloc(total, 16, &dst);
+    off = arena_alloc(total, 16, &dst);
     if (off == HLE_ARENA_FULL) {
         return false;
     }
