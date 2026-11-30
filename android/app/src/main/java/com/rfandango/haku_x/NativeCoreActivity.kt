@@ -1696,6 +1696,22 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
    * goes with the game.
    */
   private fun exitGame() {
+    /* The native core writes to private staging storage because SAF tree URIs
+     * are not filesystem paths. Once the game has stopped producing captures,
+     * copy every DDS/PNG file into the folder the user selected. Do this before
+     * killing this process so the export cannot be interrupted. */
+    val dumpPrefs = AppPrefs(this)
+    val dumpDestination = dumpPrefs.textureDumpFolderUri
+    if (dumpPrefs.textureDumpEnabled && dumpDestination != null) {
+      runCatching {
+        com.rfandango.haku_x.data.Storage.exportTextureDumps(this, dumpDestination)
+      }.onSuccess { count ->
+        Log.i(TAG, "texture dump: exported $count file(s) to selected folder")
+      }.onFailure { error ->
+        Log.e(TAG, "texture dump: automatic export failed", error)
+        Toast.makeText(this, "Falha ao copiar as texturas para a pasta escolhida: ${error.message ?: "erro"}", Toast.LENGTH_LONG).show()
+      }
+    }
     if (!launchedExternally) {
       startActivity(
         Intent(this, LauncherActivity::class.java)
