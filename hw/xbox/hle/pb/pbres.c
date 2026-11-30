@@ -264,10 +264,9 @@ static bool tex_desc(const uint32_t h5[5], HleResDesc *dp, HleResInfo *rip)
     return true;
 }
 
-/* PNG replacement loader for HakuX texture dumps. HakuX writes RGBA8 PNGs
- * named with the same object ID, dimensions and upload format. Decode the
- * base level into the backend's A8R8G8B8 byte order (BGRA). The original
- * upload path remains the fallback for absent/unsupported PNGs. */
+/* PNG replacement loader. Accepts common non-interlaced 8-bit RGB and RGBA
+ * PNGs, then converts them to the backend's A8R8G8B8 byte order (BGRA).
+ * The original upload path remains the fallback for absent/unsupported PNGs. */
 #include <zlib.h>
 
 static uint32_t png_be32(const uint8_t *p)
@@ -313,6 +312,7 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
     uint8_t *idat = NULL;
     size_t idat_len = 0;
     bool have_ihdr = false, have_iend = false;
+    uint8_t png_color_type = 6;
     while (ok && !have_iend) {
         uint8_t ch[8];
         if (fread(ch, 1, sizeof(ch), f) != sizeof(ch)) { ok = false; break; }
@@ -326,9 +326,10 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
         }
         if (!memcmp(ch + 4, "IHDR", 4)) {
             have_ihdr = len == 13 && png_be32(data) == w && png_be32(data + 4) == h &&
-                        data[8] == 8 && data[9] == 6 && data[10] == 0 &&
-                        data[11] == 0 && data[12] == 0;
+                        data[8] == 8 && (data[9] == 2 || data[9] == 6) &&
+                        data[10] == 0 && data[11] == 0 && data[12] == 0;
             if (!have_ihdr) ok = false;
+            else png_color_type = data[9];
         } else if (!memcmp(ch + 4, "IDAT", 4)) {
             if (len > SIZE_MAX - idat_len) ok = false;
             else {
@@ -351,9 +352,16 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
     fclose(f);
 
     size_t pixels = (size_t)w * h;
+    size_t png_bpp = 4; /* RGBA8 until IHDR identifies RGB8. */
+    if (ok && have_ihdr) {
+        /* The IHDR color type is retained from the validated header below. */
+        png_bpp = png_color_type == 2 ? 3 : 4;
+    }
+    size_t source_stride = (size_t)w * png_bpp;
     if (ok && (pixels > SIZE_MAX / 4 || pixels * 4 != total ||
-               pixels > (SIZE_MAX - h) / 4 || idat_len > 64u * 1024u * 1024u)) ok = false;
-    size_t raw_len = ok ? pixels * 4 + h : 0;
+               source_stride == SIZE_MAX || source_stride + 1 > SIZE_MAX / h ||
+               idat_len > 64u * 1024u * 1024u)) ok = false;
+    size_t raw_len = ok ? (source_stride + 1) * h : 0;
     uint8_t *raw = ok ? malloc(raw_len) : NULL;
     if (ok && (!have_ihdr || !have_iend || !idat || !raw)) ok = false;
     if (ok) {
@@ -362,18 +370,18 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
              out_len == raw_len;
     }
     if (ok) {
-        const size_t stride = (size_t)w * 4;
+        const size_t filter_bpp = png_bpp;
         for (uint32_t y = 0; y < h; ++y) {
-            uint8_t *row = raw + (size_t)y * (stride + 1);
+            uint8_t *row = raw + (size_t)y * (source_stride + 1);
             uint8_t filter = row[0];
             uint8_t *cur = row + 1;
-            const uint8_t *prev = y ? raw + (size_t)(y - 1) * (stride + 1) + 1 : NULL;
+            const uint8_t *prev = y ? raw + (size_t)(y - 1) * (source_stride + 1) + 1 : NULL;
             if (filter > 4) { ok = false; break; }
-            /* Undo PNG filters in place. Bytes-per-pixel is four (RGBA8). */
-            for (size_t x = 0; x < stride; ++x) {
-                unsigned left = x >= 4 ? cur[x - 4] : 0;
+            /* Undo PNG filters using the encoded pixel's actual byte width. */
+            for (size_t x = 0; x < source_stride; ++x) {
+                unsigned left = x >= filter_bpp ? cur[x - filter_bpp] : 0;
                 unsigned up = prev ? prev[x] : 0;
-                unsigned upper_left = prev && x >= 4 ? prev[x - 4] : 0;
+                unsigned upper_left = prev && x >= filter_bpp ? prev[x - filter_bpp] : 0;
                 unsigned predictor = 0;
                 if (filter == 1) predictor = left;
                 else if (filter == 2) predictor = up;
@@ -386,12 +394,13 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
                 }
                 cur[x] = (uint8_t)(cur[x] + predictor);
             }
-            uint8_t *out = dst + (size_t)y * stride;
+            uint8_t *out = dst + (size_t)y * w * 4;
             for (uint32_t x = 0; x < w; ++x) {
-                out[x * 4 + 0] = cur[x * 4 + 2];
-                out[x * 4 + 1] = cur[x * 4 + 1];
-                out[x * 4 + 2] = cur[x * 4 + 0];
-                out[x * 4 + 3] = cur[x * 4 + 3];
+                const uint8_t *pixel = cur + (size_t)x * png_bpp;
+                out[x * 4 + 0] = pixel[2];
+                out[x * 4 + 1] = pixel[1];
+                out[x * 4 + 2] = pixel[0];
+                out[x * 4 + 3] = png_bpp == 4 ? pixel[3] : 255;
             }
         }
     }
