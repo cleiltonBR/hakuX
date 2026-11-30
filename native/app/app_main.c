@@ -32,6 +32,7 @@
 #include "native/net/net.h"
 #include "native/state/save.h"
 #include "native/hle/hle_native.h"
+#include "hw/xbox/hle/tex/tex_dump.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -774,6 +775,8 @@ EXPORT int SDL_main(int argc, char *argv[])
         }
     }
     nc_log("hakuX-app", "native core: leaving");
+    /* The detached texture writer must finish before this process exits. */
+    hle_tex_dump_flush();
     _exit(0); /* the core thread has no stop yet; the activity's process ends with it */
 }
 

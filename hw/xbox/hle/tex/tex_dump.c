@@ -14,8 +14,9 @@ typedef struct TexDumpItem {
 static pthread_once_t g_dump_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t g_dump_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_dump_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_dump_idle = PTHREAD_COND_INITIALIZER;
 static TexDumpItem *g_dump_head, *g_dump_tail;
-static unsigned g_dump_queued;
+static unsigned g_dump_queued, g_dump_active;
 static char g_dump_dir[PATH_MAX];
 
 static bool dump_write_dds(const TexDumpItem *item)
@@ -74,6 +75,7 @@ static void *tex_dump_worker(void *unused)
         g_dump_head = item->next;
         if (!g_dump_head) g_dump_tail = NULL;
         g_dump_queued--;
+        g_dump_active++;
         pthread_mutex_unlock(&g_dump_lock);
 
         bool ok = dump_write_dds(item);
@@ -82,6 +84,11 @@ static void *tex_dump_worker(void *unused)
         }
         free(item->pixels);
         free(item);
+
+        pthread_mutex_lock(&g_dump_lock);
+        g_dump_active--;
+        if (!g_dump_queued && !g_dump_active) pthread_cond_broadcast(&g_dump_idle);
+        pthread_mutex_unlock(&g_dump_lock);
     }
     return NULL;
 }
@@ -132,4 +139,16 @@ bool hle_tex_dump_submit(uint32_t id, uint32_t format, uint32_t width, uint32_t 
     pthread_cond_signal(&g_dump_cond);
     pthread_mutex_unlock(&g_dump_lock);
     return true;
+}
+
+/* Called by SDL_main before _exit: wait for queued and in-flight writes. */
+void hle_tex_dump_flush(void)
+{
+    pthread_once(&g_dump_once, tex_dump_start);
+    if (!g_dump_dir[0]) return;
+    pthread_mutex_lock(&g_dump_lock);
+    while (g_dump_queued || g_dump_active) {
+        pthread_cond_wait(&g_dump_idle, &g_dump_lock);
+    }
+    pthread_mutex_unlock(&g_dump_lock);
 }
