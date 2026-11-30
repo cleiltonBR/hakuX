@@ -34,9 +34,16 @@ static bool dump_write_dds(const TexDumpItem *item)
     h[18] = 32; /* DDS_PIXELFORMAT size */
     h[19] = 0x4; /* DDPF_FOURCC */
     if (item->format == 0x0C || item->format == 0x0E || item->format == 0x0F) {
+        uint32_t block_bytes = item->format == 0x0C ? 8u : 16u;
+        uint32_t blocks_w = MAX((item->width + 3u) / 4u, 1u);
+        uint32_t blocks_h = MAX((item->height + 3u) / 4u, 1u);
+        h[1] |= 0x80000; /* DDSD_LINEARSIZE */
+        h[4] = blocks_w * blocks_h * block_bytes;
         h[20] = item->format == 0x0C ? 0x31545844 :
                 item->format == 0x0E ? 0x33545844 : 0x35545844;
     } else {
+        h[1] |= 0x8; /* DDSD_PITCH */
+        h[4] = item->width * 4u;
         h[19] = 0x41; /* RGB | ALPHAPIXELS */
         h[20] = 0;
         h[21] = 32;
