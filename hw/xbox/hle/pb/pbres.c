@@ -335,7 +335,7 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
 
     size_t pixels = (size_t)w * h;
     if (ok && (pixels > SIZE_MAX / 4 || pixels * 4 != total ||
-               pixels > (SIZE_MAX - h) / 4)) ok = false;
+               pixels > (SIZE_MAX - h) / 4 || idat_len > 64u * 1024u * 1024u)) ok = false;
     size_t raw_len = ok ? pixels * 4 + h : 0;
     uint8_t *raw = ok ? malloc(raw_len) : NULL;
     if (ok && (!have_ihdr || !have_iend || !idat || !raw)) ok = false;
@@ -347,14 +347,34 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
     if (ok) {
         const size_t stride = (size_t)w * 4;
         for (uint32_t y = 0; y < h; ++y) {
-            const uint8_t *row = raw + (size_t)y * (stride + 1);
-            if (row[0] != 0) { ok = false; break; }
+            uint8_t *row = raw + (size_t)y * (stride + 1);
+            uint8_t filter = row[0];
+            uint8_t *cur = row + 1;
+            const uint8_t *prev = y ? raw + (size_t)(y - 1) * (stride + 1) + 1 : NULL;
+            if (filter > 4) { ok = false; break; }
+            /* Undo PNG filters in place. Bytes-per-pixel is four (RGBA8). */
+            for (size_t x = 0; x < stride; ++x) {
+                unsigned left = x >= 4 ? cur[x - 4] : 0;
+                unsigned up = prev ? prev[x] : 0;
+                unsigned upper_left = prev && x >= 4 ? prev[x - 4] : 0;
+                unsigned predictor = 0;
+                if (filter == 1) predictor = left;
+                else if (filter == 2) predictor = up;
+                else if (filter == 3) predictor = (left + up) / 2;
+                else if (filter == 4) {
+                    int p = (int)left + (int)up - (int)upper_left;
+                    int pa = abs(p - (int)left), pb = abs(p - (int)up);
+                    int pc = abs(p - (int)upper_left);
+                    predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upper_left;
+                }
+                cur[x] = (uint8_t)(cur[x] + predictor);
+            }
             uint8_t *out = dst + (size_t)y * stride;
             for (uint32_t x = 0; x < w; ++x) {
-                out[x * 4 + 0] = row[1 + x * 4 + 2];
-                out[x * 4 + 1] = row[1 + x * 4 + 1];
-                out[x * 4 + 2] = row[1 + x * 4 + 0];
-                out[x * 4 + 3] = row[1 + x * 4 + 3];
+                out[x * 4 + 0] = cur[x * 4 + 2];
+                out[x * 4 + 1] = cur[x * 4 + 1];
+                out[x * 4 + 2] = cur[x * 4 + 0];
+                out[x * 4 + 3] = cur[x * 4 + 3];
             }
         }
     }
@@ -423,11 +443,15 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     /* PNG replacements are decoded to linear A8R8G8B8, regardless of
      * the guest texture's original format. Only single-level 2D images are
      * replaced; mipmapped/cube/volume textures retain the guest upload. */
-    uint32_t png_total = d.w * d.h * 4;
+    uint32_t png_total = 0;
     uint8_t *png_dst = NULL;
-    uint32_t png_off = (depth == 1 && levels == 1 && faces == 1 &&
-                        d.w <= UINT32_MAX / 4 / d.h)
-                           ? arena_alloc(png_total, 16, &png_dst) : HLE_ARENA_FULL;
+    bool png_size_ok = depth == 1 && levels == 1 && faces == 1 && d.w && d.h &&
+                       d.w <= UINT32_MAX / 4 / d.h;
+    uint32_t png_off = HLE_ARENA_FULL;
+    if (png_size_ok) {
+        png_total = d.w * d.h * 4;
+        png_off = arena_alloc(png_total, 16, &png_dst);
+    }
     if (png_off != HLE_ARENA_FULL &&
         tex_custom_png(id, oxfmt, d.w, d.h, depth, levels, faces, png_dst, png_total)) {
         off = png_off;
