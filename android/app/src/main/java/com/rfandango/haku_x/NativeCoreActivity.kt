@@ -322,6 +322,21 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     /* The app's settings, under this game's overrides. */
     val prefs = AppPrefs(this)
     val settings = RunSettings(prefs, gameOverrides())
+    /* Import edited PNG dumps from the SAF folder: native fopen() cannot read content:// URIs. */
+    prefs.textureDumpFolderUri?.let { uri ->
+      runCatching {
+        val source = DocumentFile.fromTreeUri(this, uri)
+        val target = File(filesDir, "custom-textures/${gameKey()}").apply { mkdirs() }
+        source?.listFiles()?.filter { it.isFile && it.name?.endsWith(".png", true) == true }
+          ?.forEach { document ->
+            val name = document.name ?: return@forEach
+            contentResolver.openInputStream(document.uri)?.use { input ->
+              File(target, name).outputStream().use { output -> input.copyTo(output) }
+            }
+          }
+        args += "customtex_dir=${target.absolutePath}"
+      }.onFailure { Log.e(TAG, "custom PNG texture import failed", it) }
+    }
     /* Native capture is opt-in globally, with a per-game override. */
     if (settings.textureDumpEnabled) {
       val dumpDir = File(filesDir, "texture-dumps/${gameKey()}").apply { mkdirs() }
