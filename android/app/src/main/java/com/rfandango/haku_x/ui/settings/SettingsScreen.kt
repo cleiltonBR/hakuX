@@ -450,7 +450,7 @@ fun SettingsScreen(
       Section("Dump de texturas")
       SwitchItem(
         title = "Ativar captura de texturas",
-        summary = "Captura DDS das texturas carregadas pelo jogo.",
+        summary = "Permite exportar texturas do jogo em execução. A captura nativa ainda está em integração.",
         checked = textureDumpEnabled,
         onChange = { textureDumpEnabled = it; prefs.textureDumpEnabled = it },
       )
@@ -681,7 +681,11 @@ fun SettingsScreen(
   if (textureDumpFormatDialog) {
     ChoiceDialog(
       title = "Formato de exportação",
-      options = listOf(AppPrefs.TEXTURE_DUMP_DDS to "DDS"),
+      options = listOf(
+        AppPrefs.TEXTURE_DUMP_DDS to "DDS",
+        AppPrefs.TEXTURE_DUMP_PNG to "PNG",
+        AppPrefs.TEXTURE_DUMP_BOTH to "DDS + PNG",
+      ),
       current = textureDumpFormat,
       onPick = { textureDumpFormat = it; prefs.textureDumpFormat = it; textureDumpFormatDialog = false },
       onDismiss = { textureDumpFormatDialog = false },

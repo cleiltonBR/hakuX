@@ -322,8 +322,9 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     /* The app's settings, under this game's overrides. */
     val prefs = AppPrefs(this)
     val settings = RunSettings(prefs, gameOverrides())
-    /* Native capture is opt-in globally, with a per-game override. */
-    if (settings.textureDumpEnabled && prefs.textureDumpFormat == AppPrefs.TEXTURE_DUMP_DDS) {
+    /* Native DDS capture is opt-in and isolated per game. PNG export and
+     * SAF-folder publishing are handled by the Android-side exporter. */
+    if (prefs.textureDumpEnabled && prefs.textureDumpFormat == AppPrefs.TEXTURE_DUMP_DDS) {
       val dumpDir = File(filesDir, "texture-dumps/${gameKey()}").apply { mkdirs() }
       args += "texdump_dir=${dumpDir.absolutePath}"
     }
