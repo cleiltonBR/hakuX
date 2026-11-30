@@ -29,6 +29,8 @@ enum class GameSetting(val key: String) {
   PAL60("pal60"),
   AV_PACK("av_pack"),
   TEXTURE_DUMP("texture_dump"),
+  CUSTOM_TEXTURES_ENABLED("custom_textures_enabled"),
+  CUSTOM_TEXTURES_FOLDER("custom_textures_folder"),
   CUSTOM_3D_COVER("custom_3d_cover"),
 }
 
@@ -124,6 +126,8 @@ class RunSettings(private val app: AppPrefs, private val game: GameOverrides?) {
   val pal60 get() = bool(GameSetting.PAL60, app.pal60)
   val avPack get() = text(GameSetting.AV_PACK, app.avPack)
   val textureDumpEnabled get() = bool(GameSetting.TEXTURE_DUMP, app.textureDumpEnabled)
+  val customTexturesEnabled get() = bool(GameSetting.CUSTOM_TEXTURES_ENABLED, app.customTexturesEnabled)
+  val customTexturesFolderUri: String? get() = game?.get(GameSetting.CUSTOM_TEXTURES_FOLDER)?.takeIf { it.isNotBlank() } ?: app.customTexturesFolderUri?.toString()
 
   fun videoFlags(): Int = AppPrefs.videoFlags(screenFormat, video480p, video720p, video1080i, pal60)
   fun xboxLanguage(): Int = AppPrefs.xboxLanguage(language)
