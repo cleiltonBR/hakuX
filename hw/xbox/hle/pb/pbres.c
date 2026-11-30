@@ -298,7 +298,7 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
                            uint32_t depth, uint32_t levels, uint32_t faces,
                            uint8_t *dst, uint32_t total)
 {
-    if (!w || !h || depth != 1 || levels != 1 || faces != 1) return false;
+    if (!w || !h || depth != 1 || faces != 1) return false; /* PNG replaces the base level; mipmaps are discarded. */
 
     char path[PATH_MAX];
     if (!tex_custom_png_path(path, sizeof(path), id, fmt, w, h)) return false;
@@ -467,7 +467,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     uint8_t *dst = NULL;
     uint32_t off = HLE_ARENA_FULL;
     uint32_t png_total = 0;
-    bool png_size_ok = depth == 1 && levels == 1 && faces == 1 && d.w && d.h &&
+    bool png_size_ok = depth == 1 && faces == 1 && d.w && d.h &&
                        d.w <= UINT32_MAX / 4 / d.h;
     if (png_size_ok && tex_custom_png_exists(id, oxfmt, d.w, d.h)) {
         png_total = d.w * d.h * 4;
@@ -478,6 +478,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
             off = png_off;
             dst = png_dst;
             total = png_total;
+            levels = 1; /* custom PNG contains only the base image */
             oxfmt = HLE_XFMT_A8R8G8B8;
             ofi = hle_fmt_info(oxfmt);
             hle_log("hakuX-hle-front", "custom PNG texture %08x loaded (%ux%u)",
