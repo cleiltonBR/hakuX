@@ -450,7 +450,7 @@ fun SettingsScreen(
       Section("Dump de texturas")
       SwitchItem(
         title = "Ativar captura de texturas",
-        summary = "Captura DDS das texturas carregadas pelo jogo.",
+        summary = "Captura texturas no formato selecionado (DDS, PNG ou ambos).",
         checked = textureDumpEnabled,
         onChange = { textureDumpEnabled = it; prefs.textureDumpEnabled = it },
       )
@@ -463,7 +463,7 @@ fun SettingsScreen(
       )
       ListItem(
         headlineContent = { Text("Exportar capturas para a pasta selecionada") },
-        supportingContent = { Text("Copia os DDS gerados para a pasta acessível pelo gerenciador de arquivos.") },
+        supportingContent = { Text("As capturas também são copiadas automaticamente para essa pasta ao fechar o jogo. Use aqui para exportar novamente.") },
         modifier = Modifier.clickable {
           val destination = textureDumpFolder
           if (destination == null) {
