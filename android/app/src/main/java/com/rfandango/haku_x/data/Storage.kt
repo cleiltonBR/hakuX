@@ -83,8 +83,7 @@ object Storage {
       val relative = file.relativeTo(source)
       var parent = root
       relative.parentFile?.let { relativeParent ->
-        relativeParent.toPath().forEach { segment ->
-          val name = segment.toString()
+        relativeParent.path.split(java.io.File.separatorChar).filter { it.isNotBlank() }.forEach { name ->
           parent = parent.findFile(name)?.takeIf { it.isDirectory }
             ?: parent.createDirectory(name)
             ?: throw IllegalStateException("Não foi possível criar a pasta " + name)
