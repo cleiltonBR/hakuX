@@ -60,6 +60,7 @@ import com.rfandango.haku_x.data.Logs
 import com.rfandango.haku_x.data.LosslessDllStore
 import com.rfandango.haku_x.data.PreviousVersion
 import com.rfandango.haku_x.data.Storage
+import com.rfandango.haku_x.HakuXTaskScope
 import com.rfandango.haku_x.data.XisoConverter
 import com.rfandango.haku_x.data.Updates
 import com.rfandango.haku_x.ui.common.ActionItem
@@ -480,14 +481,15 @@ fun SettingsScreen(
           if (destination == null) {
             Toast.makeText(context, "Selecione primeiro uma pasta de destino.", Toast.LENGTH_SHORT).show()
           } else {
-            scope.launch {
-              runCatching { withContext(Dispatchers.IO) { Storage.exportTextureDumps(context, destination) } }
+            HakuXTaskScope.scope.launch {
+              val appContext = context.applicationContext
+              runCatching { withContext(Dispatchers.IO) { Storage.exportTextureDumps(appContext, destination) } }
                 .onSuccess { count ->
                   val message = if (count > 0) "$count textura(s) exportada(s)." else "Nenhuma captura encontrada. Inicie um jogo com o dump ativado."
-                  Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                  Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
                 }
                 .onFailure { error ->
-                  Toast.makeText(context, "Falha ao exportar: " + (error.message ?: "erro desconhecido"), Toast.LENGTH_LONG).show()
+                  Toast.makeText(appContext, "Falha ao exportar: " + (error.message ?: "erro desconhecido"), Toast.LENGTH_LONG).show()
                 }
             }
           }
