@@ -294,14 +294,40 @@ static bool tex_custom_png_exists(uint32_t id, uint32_t fmt, uint32_t w, uint32_
     return true;
 }
 
-static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
-                           uint32_t depth, uint32_t levels, uint32_t faces,
-                           uint8_t *dst, uint32_t total)
+/* Read and validate the replacement's actual dimensions before reserving
+ * upload memory. The filename remains keyed to the ORIGINAL dump dimensions,
+ * so HD replacements keep the same stable tex_<id>_<original WxH>_f<fmt>.png name. */
+static bool tex_custom_png_dimensions(uint32_t id, uint32_t fmt, uint32_t key_w, uint32_t key_h,
+                                      uint32_t *out_w, uint32_t *out_h)
+{
+    char path[PATH_MAX];
+    if (!tex_custom_png_path(path, sizeof(path), id, fmt, key_w, key_h)) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint8_t header[24];
+    static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    bool ok = fread(header, 1, sizeof(header), f) == sizeof(header) &&
+              memcmp(header, sig, sizeof(sig)) == 0 &&
+              png_be32(header + 8) == 13 && !memcmp(header + 12, "IHDR", 4);
+    fclose(f);
+    if (!ok) return false;
+    uint32_t w = png_be32(header + 16), h = png_be32(header + 20);
+    /* Bound allocations: at most 16384 per axis and 256 MiB decoded RGBA. */
+    if (!w || !h || w > 16384 || h > 16384 || (uint64_t)w * h * 4 > 256u * 1024u * 1024u)
+        return false;
+    *out_w = w;
+    *out_h = h;
+    return true;
+}
+
+static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t key_w, uint32_t key_h,
+                           uint32_t w, uint32_t h, uint32_t depth, uint32_t levels,
+                           uint32_t faces, uint8_t *dst, uint32_t total)
 {
     if (!w || !h || depth != 1 || faces != 1) return false; /* PNG replaces the base level; mipmaps are discarded. */
 
     char path[PATH_MAX];
-    if (!tex_custom_png_path(path, sizeof(path), id, fmt, w, h)) return false;
+    if (!tex_custom_png_path(path, sizeof(path), id, fmt, key_w, key_h)) return false;
 
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -466,23 +492,29 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
      * for the overwhelmingly common case where no replacement PNG exists. */
     uint8_t *dst = NULL;
     uint32_t off = HLE_ARENA_FULL;
-    uint32_t png_total = 0;
-    bool png_size_ok = depth == 1 && faces == 1 && d.w && d.h &&
-                       d.w <= UINT32_MAX / 4 / d.h;
-    if (png_size_ok && tex_custom_png_exists(id, oxfmt, d.w, d.h)) {
-        png_total = d.w * d.h * 4;
+    uint32_t upload_w = d.w, upload_h = d.h;
+    uint32_t png_w = 0, png_h = 0, png_total = 0;
+    bool png_size_ok = depth == 1 && faces == 1 && d.w && d.h;
+    if (png_size_ok && tex_custom_png_exists(id, oxfmt, d.w, d.h) &&
+        tex_custom_png_dimensions(id, oxfmt, d.w, d.h, &png_w, &png_h) &&
+        png_w <= UINT32_MAX / 4 / png_h) {
+        png_total = png_w * png_h * 4;
         uint8_t *png_dst = NULL;
         uint32_t png_off = arena_alloc(png_total, 16, &png_dst);
         if (png_off != HLE_ARENA_FULL &&
-            tex_custom_png(id, oxfmt, d.w, d.h, depth, levels, faces, png_dst, png_total)) {
+            tex_custom_png(id, oxfmt, d.w, d.h, png_w, png_h, depth, levels, faces,
+                           png_dst, png_total)) {
             off = png_off;
             dst = png_dst;
             total = png_total;
+            upload_w = png_w;
+            upload_h = png_h;
             levels = 1; /* custom PNG contains only the base image */
             oxfmt = HLE_XFMT_A8R8G8B8;
             ofi = hle_fmt_info(oxfmt);
-            hle_log("hakuX-hle-front", "custom PNG texture %08x loaded (%ux%u)",
-                    id, d.w, d.h);
+            hle_log("hakuX-hle-front",
+                    "custom PNG texture %08x replaced %ux%u with %ux%u",
+                    id, d.w, d.h, upload_w, upload_h);
             goto texture_ready;
         }
     }
@@ -548,7 +580,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
 texture_ready:
     /* Copy the completed upload into a bounded worker queue; disk I/O stays
      * off the render thread. */
-    hle_tex_dump_submit(id, oxfmt, d.w, d.h, depth, levels, faces, dst, total);
+    hle_tex_dump_submit(id, oxfmt, upload_w, upload_h, depth, levels, faces, dst, total);
     {   /* debug: HAKUX_HLE_TEXDUMP=<id>, that texture's linear texels once */
         static int64_t want = -2;
         if (want == -2) {
@@ -567,7 +599,7 @@ texture_ready:
         if (want == id) {
             want = -1;
             g_autofree char *p = g_strdup_printf("%shle_shadow/tex_%u_f%x_%ux%u_l%u.bin",
-                                                 hle_host_base_path(), id, oxfmt, d.w, d.h,
+                                                 hle_host_base_path(), id, oxfmt, upload_w, upload_h,
                                                  levels);
             g_file_set_contents(p, (const char *)dst, total, NULL);
             hle_log("hakuX-hle-front", "texdump %s (%u bytes)", p, total);
@@ -576,8 +608,8 @@ texture_ready:
     HleCmdTex *c = hle_fe_begin(HLE_OP_TEX, sizeof(*c));
     c->id = id;
     c->xfmt = oxfmt;
-    c->w = d.w;
-    c->h = d.h;
+    c->w = upload_w;
+    c->h = upload_h;
     c->d = depth;
     c->levels = levels;
     c->faces = faces;
