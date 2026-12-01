@@ -500,6 +500,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     uint32_t off = HLE_ARENA_FULL;
     uint32_t upload_w = d.w, upload_h = d.h;
     uint32_t png_w = 0, png_h = 0, png_total = 0;
+    bool custom_png_loaded = false;
     bool png_size_ok = depth == 1 && faces == 1 && d.w && d.h;
     if (png_size_ok && tex_custom_png_exists(id, oxfmt, d.w, d.h) &&
         tex_custom_png_dimensions(id, oxfmt, d.w, d.h, &png_w, &png_h) &&
@@ -516,6 +517,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
             upload_w = png_w;
             upload_h = png_h;
             levels = 1; /* custom PNG contains only the base image */
+            custom_png_loaded = true;
             oxfmt = HLE_XFMT_A8R8G8B8;
             ofi = hle_fmt_info(oxfmt);
             hle_log("hakuX-hle-front",
@@ -586,7 +588,10 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
 texture_ready:
     /* Copy the completed upload into a bounded worker queue; disk I/O stays
      * off the render thread. */
-    hle_tex_dump_submit(id, oxfmt, upload_w, upload_h, depth, levels, faces, dst, total);
+    /* A replacement is not an original game texture: never feed it back into
+     * the texture dump, otherwise custom PNGs overwrite the original captures. */
+    if (!custom_png_loaded)
+        hle_tex_dump_submit(id, oxfmt, upload_w, upload_h, depth, levels, faces, dst, total);
     {   /* debug: HAKUX_HLE_TEXDUMP=<id>, that texture's linear texels once */
         static int64_t want = -2;
         if (want == -2) {
@@ -602,7 +607,7 @@ texture_ready:
             }
         }
 #endif
-        if (want == id) {
+        if (!custom_png_loaded && want == id) {
             want = -1;
             g_autofree char *p = g_strdup_printf("%shle_shadow/tex_%u_f%x_%ux%u_l%u.bin",
                                                  hle_host_base_path(), id, oxfmt, upload_w, upload_h,
