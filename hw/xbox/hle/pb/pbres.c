@@ -521,7 +521,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
             oxfmt = HLE_XFMT_A8R8G8B8;
             ofi = hle_fmt_info(oxfmt);
             hle_log("hakuX-hle-front",
-                    "custom PNG texture %08x replaced %ux%u with %ux%u",
+                    "custom PNG texture %08x replaced %ux%u with %ux%u (original dump skipped)",
                     id, d.w, d.h, upload_w, upload_h);
             goto texture_ready;
         }
