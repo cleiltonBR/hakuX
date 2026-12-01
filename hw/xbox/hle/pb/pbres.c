@@ -289,7 +289,13 @@ static bool tex_custom_png_exists(uint32_t id, uint32_t fmt, uint32_t w, uint32_
     char path[PATH_MAX];
     if (!tex_custom_png_path(path, sizeof(path), id, fmt, w, h)) return false;
     FILE *f = fopen(path, "rb");
-    if (!f) return false;
+    if (!f) {
+        static unsigned missing_logged;
+        if (getenv("HAKUX_CUSTOM_TEXTURE_DIR") && missing_logged++ < 8) {
+            hle_log("hakuX-hle-front", "custom PNG not found: %s", path);
+        }
+        return false;
+    }
     fclose(f);
     return true;
 }
