@@ -327,23 +327,36 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     if (settings.customTexturesEnabled) {
       settings.customTexturesFolderUri?.let { folder ->
         runCatching {
-          val source = DocumentFile.fromTreeUri(this, Uri.parse(folder))
-          val target = File(filesDir, "custom-textures/${gameKey()}").apply { mkdirs() }
-          /* Mirror the selected folder so deleted/replaced PNGs do not remain cached. */
-          target.listFiles()?.filter { it.isFile && it.extension.equals("png", true) }?.forEach { it.delete() }
+          val sourceUri = Uri.parse(folder)
+          val source = DocumentFile.fromTreeUri(this, sourceUri)
+            ?: throw IllegalStateException("A pasta PNG selecionada não está mais disponível. Selecione-a novamente.")
+          if (!source.exists() || !source.isDirectory) {
+            throw IllegalStateException("A pasta PNG foi movida ou renomeada. Selecione o novo diretório nas configurações.")
+          }
+          val documents = source.listFiles()
+          val target = File(filesDir, "custom-textures/${gameKey()}")
+          /* Rebuild the mirror from scratch on every launch. This prevents an
+           * old SAF folder (or stale files after a rename) from being reused. */
+          target.deleteRecursively()
+          if (!target.mkdirs() && !target.isDirectory) {
+            throw IllegalStateException("Não foi possível preparar a pasta interna de texturas.")
+          }
           var importedPngs = 0
-          source?.listFiles()?.filter { it.isFile && it.name?.endsWith(".png", true) == true }
-            ?.forEach { document ->
-              val name = document.name ?: return@forEach
-              contentResolver.openInputStream(document.uri)?.use { input ->
-                File(target, name).outputStream().use { output -> input.copyTo(output) }
-                importedPngs++
+          documents.filter { it.isFile && it.name?.endsWith(".png", true) == true }
+            .forEach { document ->
+              val name = document.name ?: throw IllegalStateException("Um PNG selecionado não possui nome.")
+              val input = contentResolver.openInputStream(document.uri)
+                ?: throw IllegalStateException("Não foi possível ler $name da pasta selecionada.")
+              input.use { stream ->
+                File(target, name).outputStream().use { output -> stream.copyTo(output) }
               }
+              importedPngs++
             }
-          Log.i(TAG, "custom PNG textures: imported=$importedPngs dir=${target.absolutePath}")
-          args += "customtex_dir=${target.absolutePath}"
-        }.onFailure { Log.e(TAG, "custom PNG texture import failed", it) }
-      }
+          Log.i(TAG, "custom PNG textures: source=$sourceUri imported=$importedPngs dir=${target.absolutePath}")
+          if (importedPngs > 0) args += "customtex_dir=${target.absolutePath}"
+          else Log.w(TAG, "custom PNG texture folder contains no PNG files: $sourceUri")
+        }.onFailure { Log.e(TAG, "custom PNG texture import failed; reselect the current folder in settings", it) }
+      } ?: Log.w(TAG, "custom PNG textures enabled but no source folder is configured")
     }
     /* Native capture is opt-in globally, with a per-game override. */
     if (settings.textureDumpEnabled) {
