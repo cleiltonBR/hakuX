@@ -331,13 +331,16 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
           val target = File(filesDir, "custom-textures/${gameKey()}").apply { mkdirs() }
           /* Mirror the selected folder so deleted/replaced PNGs do not remain cached. */
           target.listFiles()?.filter { it.isFile && it.extension.equals("png", true) }?.forEach { it.delete() }
+          var importedPngs = 0
           source?.listFiles()?.filter { it.isFile && it.name?.endsWith(".png", true) == true }
             ?.forEach { document ->
               val name = document.name ?: return@forEach
               contentResolver.openInputStream(document.uri)?.use { input ->
                 File(target, name).outputStream().use { output -> input.copyTo(output) }
+                importedPngs++
               }
             }
+          Log.i(TAG, "custom PNG textures: imported=$importedPngs dir=${target.absolutePath}")
           args += "customtex_dir=${target.absolutePath}"
         }.onFailure { Log.e(TAG, "custom PNG texture import failed", it) }
       }
