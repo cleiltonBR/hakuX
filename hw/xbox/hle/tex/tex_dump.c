@@ -24,8 +24,9 @@ static int g_dump_format = 0; /* 0 DDS, 1 PNG, 2 both */
  * every guest key usable while only one image payload is stored. */
 typedef struct TexDumpSeen {
     struct TexDumpSeen *next;
-    char hash[65];
-    uint32_t id, format, width, height;
+    uint64_t hash;
+    uint32_t id, format, width, height, size;
+    uint8_t *pixels;
 } TexDumpSeen;
 static TexDumpSeen *g_dump_seen;
 
@@ -240,23 +241,33 @@ static bool dump_write_dds(const TexDumpItem *item)
     return ok;
 }
 
+static uint64_t dump_hash64(const TexDumpItem *item)
+{
+    /* FNV-1a is used only as a fast bucket key; equality is confirmed by
+     * metadata and memcmp, so hash collisions can never drop a texture. */
+    uint64_t hash = UINT64_C(14695981039346656037);
+    const uint8_t *meta = (const uint8_t *)&item->format;
+    for (size_t i = 0; i < sizeof(item->format) + sizeof(item->width) + sizeof(item->height); ++i) {
+        hash ^= meta[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    for (uint32_t i = 0; i < item->size; ++i) {
+        hash ^= item->pixels[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
 static bool dump_deduplicate(const TexDumpItem *item, uint32_t *canonical_id,
                             uint32_t *canonical_format, uint32_t *canonical_width,
                             uint32_t *canonical_height)
 {
-    GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
-    if (!sum) return false;
-    g_checksum_update(sum, (const guchar *)&item->format, sizeof(item->format));
-    g_checksum_update(sum, (const guchar *)&item->width, sizeof(item->width));
-    g_checksum_update(sum, (const guchar *)&item->height, sizeof(item->height));
-    g_checksum_update(sum, item->pixels, item->size);
-    char hash[65];
-    g_strlcpy(hash, g_checksum_get_string(sum), sizeof(hash));
-    g_checksum_free(sum);
-
+    const uint64_t hash = dump_hash64(item);
     pthread_mutex_lock(&g_dump_lock);
     for (TexDumpSeen *it = g_dump_seen; it; it = it->next) {
-        if (!strcmp(it->hash, hash)) {
+        if (it->hash == hash && it->format == item->format &&
+            it->width == item->width && it->height == item->height &&
+            it->size == item->size && memcmp(it->pixels, item->pixels, item->size) == 0) {
             *canonical_id = it->id; *canonical_format = it->format;
             *canonical_width = it->width; *canonical_height = it->height;
             pthread_mutex_unlock(&g_dump_lock);
@@ -265,10 +276,16 @@ static bool dump_deduplicate(const TexDumpItem *item, uint32_t *canonical_id,
     }
     TexDumpSeen *seen = calloc(1, sizeof(*seen));
     if (seen) {
-        g_strlcpy(seen->hash, hash, sizeof(seen->hash));
+        seen->hash = hash;
         seen->id=item->id; seen->format=item->format;
-        seen->width=item->width; seen->height=item->height;
-        seen->next=g_dump_seen; g_dump_seen=seen;
+        seen->width=item->width; seen->height=item->height; seen->size=item->size;
+        seen->pixels = malloc(item->size);
+        if (seen->pixels) {
+            memcpy(seen->pixels, item->pixels, item->size);
+            seen->next=g_dump_seen; g_dump_seen=seen;
+        } else {
+            free(seen);
+        }
     }
     pthread_mutex_unlock(&g_dump_lock);
     return false;
