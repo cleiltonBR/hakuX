@@ -308,10 +308,19 @@ static void *tex_dump_worker(void *unused)
         if (!g_dump_head) g_dump_tail = NULL;
         g_dump_queued--; g_dump_active++;
         pthread_mutex_unlock(&g_dump_lock);
+        uint32_t canonical_id=0, canonical_format=0, canonical_width=0, canonical_height=0;
+        bool duplicate = dump_deduplicate(item, &canonical_id, &canonical_format,
+                                          &canonical_width, &canonical_height);
         bool ok = true;
-        if (g_dump_format != 1) ok = dump_write_dds(item);
-        if (g_dump_format != 0) ok = dump_write_png(item) && ok;
-        if (!ok) fprintf(stderr, "hakuX texture dump: failed to write texture %u\n", item->id);
+        if (duplicate) {
+            dump_write_alias(item, canonical_id, canonical_format, canonical_width, canonical_height);
+            fprintf(stderr, "hakuX texture dump: duplicate %08x -> %08x (payload skipped)\\n",
+                    item->id, canonical_id);
+        } else {
+            if (g_dump_format != 1) ok = dump_write_dds(item);
+            if (g_dump_format != 0) ok = dump_write_png(item) && ok;
+        }
+        if (!ok) fprintf(stderr, "hakuX texture dump: failed to write texture %u\\n", item->id);
         free(item->pixels); free(item);
         pthread_mutex_lock(&g_dump_lock);
         g_dump_active--;
