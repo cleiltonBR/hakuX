@@ -502,14 +502,27 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     uint32_t png_w = 0, png_h = 0, png_total = 0;
     bool custom_png_loaded = false;
     bool png_size_ok = depth == 1 && faces == 1 && d.w && d.h;
-    if (png_size_ok && tex_custom_png_exists(id, oxfmt, d.w, d.h) &&
-        tex_custom_png_dimensions(id, oxfmt, d.w, d.h, &png_w, &png_h) &&
+    /* Dump names may carry the guest Xbox format while the upload path uses
+     * a host-expanded format (P8/DXT/4444). Probe both keys, preferring the
+     * exact format used by the upload path, then the original guest format. */
+    uint32_t png_key_fmt = oxfmt;
+    bool png_found = png_size_ok && tex_custom_png_exists(id, png_key_fmt, d.w, d.h);
+    if (png_size_ok && !png_found && d.fmt != oxfmt &&
+        tex_custom_png_exists(id, d.fmt, d.w, d.h)) {
+        png_key_fmt = d.fmt;
+        png_found = true;
+        hle_log("hakuX-hle-front",
+                "custom PNG matched guest format key: id=%08x upload_fmt=%x guest_fmt=%x",
+                id, oxfmt, d.fmt);
+    }
+    if (png_found &&
+        tex_custom_png_dimensions(id, png_key_fmt, d.w, d.h, &png_w, &png_h) &&
         png_w <= UINT32_MAX / 4 / png_h) {
         png_total = png_w * png_h * 4;
         uint8_t *png_dst = NULL;
         uint32_t png_off = arena_alloc(png_total, 16, &png_dst);
         if (png_off != HLE_ARENA_FULL &&
-            tex_custom_png(id, oxfmt, d.w, d.h, png_w, png_h, depth, levels, faces,
+            tex_custom_png(id, png_key_fmt, d.w, d.h, png_w, png_h, depth, levels, faces,
                            png_dst, png_total)) {
             off = png_off;
             dst = png_dst;
