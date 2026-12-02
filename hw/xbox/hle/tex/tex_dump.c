@@ -20,6 +20,15 @@ static unsigned g_dump_queued, g_dump_active;
 static char g_dump_dir[PATH_MAX];
 static int g_dump_format = 0; /* 0 DDS, 1 PNG, 2 both */
 
+/* Exact-content deduplication for this dump session. The alias index keeps
+ * every guest key usable while only one image payload is stored. */
+typedef struct TexDumpSeen {
+    struct TexDumpSeen *next;
+    char hash[65];
+    uint32_t id, format, width, height;
+} TexDumpSeen;
+static TexDumpSeen *g_dump_seen;
+
 static uint32_t png_crc32(const uint8_t *p, size_t n)
 {
     uint32_t c = 0xffffffffu;
@@ -229,6 +238,54 @@ static bool dump_write_dds(const TexDumpItem *item)
               fwrite(item->pixels, 1, item->size, f) == item->size;
     if (fclose(f)) ok = false;
     return ok;
+}
+
+static bool dump_deduplicate(const TexDumpItem *item, uint32_t *canonical_id,
+                            uint32_t *canonical_format, uint32_t *canonical_width,
+                            uint32_t *canonical_height)
+{
+    GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
+    if (!sum) return false;
+    g_checksum_update(sum, (const guchar *)&item->format, sizeof(item->format));
+    g_checksum_update(sum, (const guchar *)&item->width, sizeof(item->width));
+    g_checksum_update(sum, (const guchar *)&item->height, sizeof(item->height));
+    g_checksum_update(sum, item->pixels, item->size);
+    char hash[65];
+    g_strlcpy(hash, g_checksum_get_string(sum), sizeof(hash));
+    g_checksum_free(sum);
+
+    pthread_mutex_lock(&g_dump_lock);
+    for (TexDumpSeen *it = g_dump_seen; it; it = it->next) {
+        if (!strcmp(it->hash, hash)) {
+            *canonical_id = it->id; *canonical_format = it->format;
+            *canonical_width = it->width; *canonical_height = it->height;
+            pthread_mutex_unlock(&g_dump_lock);
+            return true;
+        }
+    }
+    TexDumpSeen *seen = calloc(1, sizeof(*seen));
+    if (seen) {
+        g_strlcpy(seen->hash, hash, sizeof(seen->hash));
+        seen->id=item->id; seen->format=item->format;
+        seen->width=item->width; seen->height=item->height;
+        seen->next=g_dump_seen; g_dump_seen=seen;
+    }
+    pthread_mutex_unlock(&g_dump_lock);
+    return false;
+}
+
+static void dump_write_alias(const TexDumpItem *item, uint32_t id, uint32_t format,
+                             uint32_t width, uint32_t height)
+{
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/texture_aliases.txt", g_dump_dir) >= (int)sizeof(path))
+        return;
+    FILE *f = fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "%08x %ux%u f%x %08x %ux%u f%x\\n",
+            item->id, item->width, item->height, item->format,
+            id, width, height, format);
+    fclose(f);
 }
 
 static void *tex_dump_worker(void *unused)
