@@ -281,7 +281,27 @@ static bool tex_custom_png_path(char *path, size_t path_size,
     const char *dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
     if (!dir || !*dir || !path || !path_size) return false;
     int n = snprintf(path, path_size, "%s/tex_%08x_%ux%u_f%x.png", dir, id, w, h, fmt);
-    return n > 0 && (size_t)n < path_size;
+    if (n <= 0 || (size_t)n >= path_size) return false;
+    if (access(path, R_OK) == 0) return true;
+
+    /* A deduplicated dump stores one PNG and maps equivalent guest keys here. */
+    char index_path[PATH_MAX];
+    if (snprintf(index_path, sizeof(index_path), "%s/texture_aliases.txt", dir) >= (int)sizeof(index_path))
+        return true;
+    FILE *index = fopen(index_path, "r");
+    if (!index) return true;
+    uint32_t aid, aw, ah, af, cid, cw, ch, cf;
+    while (fscanf(index, "%x %ux%u f%x %x %ux%u f%x",
+                  &aid, &aw, &ah, &af, &cid, &cw, &ch, &cf) == 8) {
+        if (aid == id && aw == w && ah == h && af == fmt) {
+            fclose(index);
+            n = snprintf(path, path_size, "%s/tex_%08x_%ux%u_f%x.png",
+                         dir, cid, cw, ch, cf);
+            return n > 0 && (size_t)n < path_size;
+        }
+    }
+    fclose(index);
+    return true;
 }
 
 static bool tex_custom_png_exists(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
