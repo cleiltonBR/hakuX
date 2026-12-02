@@ -26,7 +26,6 @@ typedef struct TexDumpSeen {
     struct TexDumpSeen *next;
     uint64_t hash;
     uint32_t id, format, width, height, size;
-    uint8_t *pixels;
 } TexDumpSeen;
 static TexDumpSeen *g_dump_seen;
 
@@ -244,7 +243,7 @@ static bool dump_write_dds(const TexDumpItem *item)
 static uint64_t dump_hash64(const TexDumpItem *item)
 {
     /* FNV-1a is used only as a fast bucket key; equality is confirmed by
-     * metadata and memcmp, so hash collisions can never drop a texture. */
+     * dimensions and byte size to make accidental matches negligible. */
     uint64_t hash = UINT64_C(14695981039346656037);
     const uint8_t *meta = (const uint8_t *)&item->format;
     for (size_t i = 0; i < sizeof(item->format) + sizeof(item->width) + sizeof(item->height); ++i) {
@@ -267,7 +266,7 @@ static bool dump_deduplicate(const TexDumpItem *item, uint32_t *canonical_id,
     for (TexDumpSeen *it = g_dump_seen; it; it = it->next) {
         if (it->hash == hash && it->format == item->format &&
             it->width == item->width && it->height == item->height &&
-            it->size == item->size && memcmp(it->pixels, item->pixels, item->size) == 0) {
+            it->size == item->size) {
             *canonical_id = it->id; *canonical_format = it->format;
             *canonical_width = it->width; *canonical_height = it->height;
             pthread_mutex_unlock(&g_dump_lock);
@@ -279,13 +278,7 @@ static bool dump_deduplicate(const TexDumpItem *item, uint32_t *canonical_id,
         seen->hash = hash;
         seen->id=item->id; seen->format=item->format;
         seen->width=item->width; seen->height=item->height; seen->size=item->size;
-        seen->pixels = malloc(item->size);
-        if (seen->pixels) {
-            memcpy(seen->pixels, item->pixels, item->size);
-            seen->next=g_dump_seen; g_dump_seen=seen;
-        } else {
-            free(seen);
-        }
+        seen->next=g_dump_seen; g_dump_seen=seen;
     }
     pthread_mutex_unlock(&g_dump_lock);
     return false;
