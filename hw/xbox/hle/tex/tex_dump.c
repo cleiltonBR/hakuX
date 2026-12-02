@@ -282,7 +282,7 @@ static void dump_write_alias(const TexDumpItem *item, uint32_t id, uint32_t form
         return;
     FILE *f = fopen(path, "a");
     if (!f) return;
-    fprintf(f, "%08x %ux%u f%x %08x %ux%u f%x\\n",
+    fprintf(f, "%08x %ux%u f%x %08x %ux%u f%x\n",
             item->id, item->width, item->height, item->format,
             id, width, height, format);
     fclose(f);
