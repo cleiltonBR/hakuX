@@ -535,6 +535,11 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
                 "custom PNG matched guest format key: id=%08x upload_fmt=%x guest_fmt=%x",
                 id, oxfmt, d.fmt);
     }
+    if (png_found) {
+        char png_path[PATH_MAX];
+        if (tex_custom_png_path(png_path, sizeof(png_path), id, png_key_fmt, d.w, d.h))
+            hle_log("hakuX-hle-front", "custom PNG found: %s", png_path);
+    }
     if (png_found &&
         tex_custom_png_dimensions(id, png_key_fmt, d.w, d.h, &png_w, &png_h) &&
         png_w <= UINT32_MAX / 4 / png_h) {
@@ -558,6 +563,12 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
                     id, d.w, d.h, upload_w, upload_h);
             goto texture_ready;
         }
+    }
+
+    if (png_found && !custom_png_loaded) {
+        hle_log("hakuX-hle-front",
+                "custom PNG rejected: id=%08x key_fmt=%x original=%ux%u (invalid PNG, dimensions, decode, or allocation)",
+                id, png_key_fmt, d.w, d.h);
     }
 
     off = arena_alloc(total, 16, &dst);
