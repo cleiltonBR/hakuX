@@ -342,7 +342,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
             throw IllegalStateException("Não foi possível preparar a pasta interna de texturas.")
           }
           var importedPngs = 0
-          documents.filter { it.isFile && it.name?.endsWith(".png", true) == true }
+          documents.filter { it.isFile && (it.name?.endsWith(".png", true) == true || it.name?.equals("texture_aliases.txt", true) == true) }
             .forEach { document ->
               val name = document.name ?: throw IllegalStateException("Um PNG selecionado não possui nome.")
               val input = contentResolver.openInputStream(document.uri)
@@ -350,7 +350,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
               input.use { stream ->
                 File(target, name).outputStream().use { output -> stream.copyTo(output) }
               }
-              importedPngs++
+              if (name.endsWith(".png", true)) importedPngs++
             }
           Log.i(TAG, "custom PNG textures: source=$sourceUri imported=$importedPngs dir=${target.absolutePath}")
           if (importedPngs > 0) args += "customtex_dir=${target.absolutePath}"
