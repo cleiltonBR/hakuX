@@ -1694,42 +1694,33 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     if (exitStarted) return
     exitStarted = true
 
-    /* Dump export can involve thousands of files and SAF provider I/O. Never
-     * perform it on SDL's/UI thread: that caused Android's "not responding"
-     * dialog when leaving a game with a large capture directory. */
+    /* Return to the library immediately. SAF export may take a long time for
+     * large dumps and must never gate navigation away from the running game. */
+    if (!launchedExternally) {
+      startActivity(
+        Intent(this, LauncherActivity::class.java)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+      )
+    }
+
+    val appContext = applicationContext
     val dumpDestination = AppPrefs(this).textureDumpFolderUri
-    Thread({
-      var exportError: Throwable? = null
-      if (dumpDestination != null) {
+    if (dumpDestination != null) {
+      Thread({
         try {
-          val count = com.rfandango.haku_x.data.Storage.exportTextureDumps(this, dumpDestination)
+          val count = com.rfandango.haku_x.data.Storage.exportTextureDumps(
+            appContext, dumpDestination
+          )
           Log.i(TAG, "texture dump: exported $count file(s) to selected folder")
         } catch (error: Throwable) {
-          exportError = error
           Log.e(TAG, "texture dump: automatic export failed", error)
         }
-      }
-      runOnUiThread {
-        if (isFinishing || isDestroyed) return@runOnUiThread
-        exportError?.let { error ->
-          Toast.makeText(
-            this,
-            "Falha ao copiar as texturas para a pasta escolhida: ${error.message ?: "erro"}",
-            Toast.LENGTH_LONG,
-          ).show()
-        }
-        if (!launchedExternally) {
-          startActivity(
-            Intent(this, LauncherActivity::class.java)
-              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-          )
-        }
-        /* Let SDLActivity receive onDestroy and release its surface/window
-         * before Android reclaims this core activity. A forced process kill
-         * here can leave the device launcher with a stale fullscreen surface. */
-        finish()
-      }
-    }, "hakuX-exit-export").start()
+      }, "hakuX-exit-export").start()
+    }
+
+    /* Do not wait for SAF I/O before navigating or tear down the process
+     * forcibly; SDL must release its own surface through the normal lifecycle. */
+    finish()
   }
 
   /**
