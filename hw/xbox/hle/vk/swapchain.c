@@ -83,7 +83,7 @@ typedef struct PsFrame {
     VkCommandBuffer cb;
     VkSemaphore acquired;       /* its swapchain image is ready */
     VkSemaphore lsfg_acquired[3]; /* extra swapchain images for generated frames */
-    VkDescriptorSet set[8];     /* window, FXAA, EASU, A/B comparison and three generated-frame draws */
+    VkDescriptorSet set[8];     /* window, FXAA, EASU and generated-frame draws */
     /* One immutable descriptor set per dispatch recorded in this command buffer:
      * real frame plus up to three LSFG-generated frames. */
     VkDescriptorSet nis_set[4];
@@ -3806,49 +3806,6 @@ static void quad(VkCommandBuffer cb, PsFrame *f, unsigned set, VkPipeline p, VkI
     T.vkCmdDraw(cb, 4, 1, 0, 0);
 }
 
-/* Draw a full-frame image into one half of the output for the graphics A/B
- * comparison. Separate descriptor sets keep both sampled images immutable
- * until the command buffer has been submitted. */
-static void quad_compare(VkCommandBuffer cb, PsFrame *f, unsigned set, VkPipeline p,
-                         VkImageView src, const float pc[12], uint32_t w, uint32_t h,
-                         bool right)
-{
-    VkDescriptorImageInfo ii = { g_ps.smp, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-    VkDescriptorBufferInfo bi = { g_ps.ubo, (VkDeviceSize)(f - g_ps.fr) * PS_RAMP, 768 };
-    VkWriteDescriptorSet wr[2] = {
-        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = f->set[set], .dstBinding = 0,
-          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii },
-        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = f->set[set], .dstBinding = 1,
-          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &bi } };
-    T.vkUpdateDescriptorSets(g_hvk.dev, 2, wr, 0, NULL);
-    const bool quarter_turn = g_ps.rot[1] != 0.0f;
-    VkViewport vp;
-    VkRect2D sc;
-    if (!quarter_turn) {
-        const uint32_t middle = w / 2u;
-        const uint32_t x = right ? middle : 0u;
-        const uint32_t width = right ? w - middle : middle;
-        vp = (VkViewport){ (float)x, 0.0f, (float)width, (float)h, 0.0f, 1.0f };
-        sc = (VkRect2D){ { (int32_t)x, 0 }, { width, h } };
-    } else {
-        /* The swapchain is pre-rotated for portrait panels. Split its Y axis
-         * so the divider remains vertical after the 90/270 degree transform.
-         * ROTATE_90 reverses the side order; ROTATE_270 does not. */
-        const uint32_t middle = h / 2u;
-        const bool upper = g_ps.rot[1] < 0.0f ? right : !right;
-        const uint32_t y = upper ? 0u : middle;
-        const uint32_t height = upper ? middle : h - middle;
-        vp = (VkViewport){ 0.0f, (float)y, (float)w, (float)height, 0.0f, 1.0f };
-        sc = (VkRect2D){ { 0, (int32_t)y }, { w, height } };
-    }
-    T.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-    T.vkCmdSetViewport(cb, 0, 1, &vp);
-    T.vkCmdSetScissor(cb, 0, 1, &sc);
-    T.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ps.pl, 0, 1, &f->set[set], 0, NULL);
-    T.vkCmdPushConstants(cb, g_ps.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pc);
-    T.vkCmdDraw(cb, 4, 1, 0, 0);
-}
-
 static void rendering(VkCommandBuffer cb, VkImageView v, uint32_t w, uint32_t h, bool clear)
 {
     VkRenderingAttachmentInfo ca = {
@@ -3902,7 +3859,7 @@ static void log_path(unsigned p, bool fxaa, bool nis, int upscale, bool use_fsr,
             fxaa ? " after FXAA" : "", vw, vh, path);
 }
 
-void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, bool cas, float cas_sharpness, bool nis, float nis_sharpness, bool sgsr_compare, uint64_t key)
+void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, bool cas, float cas_sharpness, bool nis, float nis_sharpness, uint64_t key)
 {
     /* FSR destination dimensions are independent of NIS output dimensions. */
     nis_status(12, 0);
@@ -4014,9 +3971,6 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
     }
     bool nis_done = false;
     bool nis_sharpen_only = false;
-    /* Keep the unprocessed source so the left half can show the baseline. */
-    const VkImageView compare_src = src;
-    const bool compare_active = sgsr_compare && g_ps.have && iw >= 2u;
     const bool use_nis = nis;
     nis_status(1, use_nis ? 1 : 0);
     nis_status(2, 0);
@@ -4168,26 +4122,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
             pc[6] = (float)g_ps.f.w;
             pc[7] = (float)g_ps.f.h;
         }
-        if (compare_active) {
-            /* Left: original frame. Right: the selected active processing chain
-             * (NIS, FSR/RCAS, SGSR1 or CAS), using the same output geometry. */
-            quad_compare(cb, f, 3, g_ps.pipe[P_BILINEAR], compare_src, pc, iw, ih, false);
-            quad_compare(cb, f, 4, g_ps.pipe[p], src, pc, iw, ih, true);
-            VkClearAttachment divider = {
-                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .colorAttachment = 0,
-                .clearValue = { .color = { { 1.0f, 1.0f, 1.0f, 1.0f } } }
-            };
-            const bool quarter_turn = g_ps.rot[1] != 0.0f;
-            VkClearRect divider_rect = {
-                .rect = quarter_turn
-                    ? (VkRect2D){ { 0, (int32_t)(ih / 2u) - 1 }, { iw, 2u } }
-                    : (VkRect2D){ { (int32_t)(iw / 2u) - 1, 0 }, { 2u, ih } },
-                .baseArrayLayer = 0, .layerCount = 1
-            };
-            T.vkCmdClearAttachments(cb, 1, &divider, 1, &divider_rect);
-        } else {
-            quad(cb, f, 0, g_ps.pipe[p], src, pc, iw, ih);
-        }
+        quad(cb, f, 0, g_ps.pipe[p], src, pc, iw, ih);
         const bool final_rcas = cas && g_ps.pipe[P_RCAS] && p == P_RCAS;
         const bool fsr_rcas = use_fsr && final_rcas;
         nis_status(8, nis_done ? (nis_sharpen_only ? 4 : 3) :
