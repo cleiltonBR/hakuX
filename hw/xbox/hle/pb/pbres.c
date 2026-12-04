@@ -14,6 +14,7 @@
 #include "hw/xbox/hle/tex/xg_swizzle.h"
 #include "hw/xbox/hle/vk/back.h"
 #include "hw/xbox/hle/vk/guest_ram.h"
+#include <dirent.h>
 
 /* ---- arena ------------------------------------------------------------------- */
 
@@ -280,27 +281,67 @@ static bool tex_custom_png_path(char *path, size_t path_size,
 {
     const char *dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
     if (!dir || !*dir || !path || !path_size) return false;
+
     int n = snprintf(path, path_size, "%s/tex_%08x_%ux%u_f%x.png", dir, id, w, h, fmt);
     if (n <= 0 || (size_t)n >= path_size) return false;
     if (access(path, R_OK) == 0) return true;
 
-    /* A deduplicated dump stores one PNG and maps equivalent guest keys here. */
+    /* Deduplicated dumps map the original guest key to the canonical image. */
     char index_path[PATH_MAX];
-    if (snprintf(index_path, sizeof(index_path), "%s/texture_aliases.txt", dir) >= (int)sizeof(index_path))
-        return true;
-    FILE *index = fopen(index_path, "r");
-    if (!index) return true;
-    uint32_t aid, aw, ah, af, cid, cw, ch, cf;
-    while (fscanf(index, "%x %ux%u f%x %x %ux%u f%x",
-                  &aid, &aw, &ah, &af, &cid, &cw, &ch, &cf) == 8) {
-        if (aid == id && aw == w && ah == h && af == fmt) {
+    if (snprintf(index_path, sizeof(index_path), "%s/texture_aliases.txt", dir) < (int)sizeof(index_path)) {
+        FILE *index = fopen(index_path, "r");
+        if (index) {
+            uint32_t aid, aw, ah, af, cid, cw, ch, cf;
+            while (fscanf(index, "%x %ux%u f%x %x %ux%u f%x",
+                          &aid, &aw, &ah, &af, &cid, &cw, &ch, &cf) == 8) {
+                if (aid == id && aw == w && ah == h && af == fmt) {
+                    char alias_path[PATH_MAX];
+                    int an = snprintf(alias_path, sizeof(alias_path),
+                                      "%s/tex_%08x_%ux%u_f%x.png", dir, cid, cw, ch, cf);
+                    if (an > 0 && (size_t)an < sizeof(alias_path) &&
+                        access(alias_path, R_OK) == 0) {
+                        fclose(index);
+                        memcpy(path, alias_path, (size_t)an + 1);
+                        return true;
+                    }
+                }
+            }
             fclose(index);
-            n = snprintf(path, path_size, "%s/tex_%08x_%ux%u_f%x.png",
-                         dir, cid, cw, ch, cf);
-            return n > 0 && (size_t)n < path_size;
         }
     }
-    fclose(index);
+
+    /* The texture's host upload format can change with GPU capabilities.
+     * Older dumps may therefore have the same ID and original dimensions
+     * under a different f<format> suffix. Match that stable key as a fallback. */
+    DIR *folder = opendir(dir);
+    if (!folder) return true;
+    struct dirent *entry;
+    char fallback[PATH_MAX] = "";
+    while ((entry = readdir(folder)) != NULL) {
+        uint32_t file_id, file_w, file_h, file_fmt;
+        char tail;
+        if (sscanf(entry->d_name, "tex_%8x_%ux%u_f%x.png%c",
+                   &file_id, &file_w, &file_h, &file_fmt, &tail) != 4 ||
+            file_id != id || file_w != w || file_h != h) {
+            continue;
+        }
+        char candidate[PATH_MAX];
+        int cn = snprintf(candidate, sizeof(candidate), "%s/%s", dir, entry->d_name);
+        if (cn <= 0 || (size_t)cn >= sizeof(candidate) || access(candidate, R_OK) != 0)
+            continue;
+        if (file_fmt == fmt) {
+            memcpy(path, candidate, (size_t)cn + 1);
+            closedir(folder);
+            return true;
+        }
+        if (!fallback[0]) memcpy(fallback, candidate, (size_t)cn + 1);
+    }
+    closedir(folder);
+    if (fallback[0]) {
+        memcpy(path, fallback, strlen(fallback) + 1);
+        return true;
+    }
+    /* Keep the canonical path for a useful "not found" diagnostic. */
     return true;
 }
 
