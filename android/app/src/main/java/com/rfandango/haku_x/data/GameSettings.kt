@@ -116,7 +116,6 @@ class RunSettings(private val app: AppPrefs, private val game: GameOverrides?) {
   val cas get() = bool(GameSetting.CAS, app.cas)
   val casSharpness get() = game?.get(GameSetting.CAS_SHARPNESS)?.toFloatOrNull()?.coerceIn(0.0f, 2.0f) ?: app.casSharpness
   val nis get() = bool(GameSetting.NIS, app.nis)
-  val sgsrCompare get() = app.sgsrCompare
   val nisSharpness get() = game?.get(GameSetting.NIS_SHARPNESS)?.toFloatOrNull()?.coerceIn(0.0f, 1.0f) ?: app.nisSharpness
   val language get() = text(GameSetting.LANGUAGE, app.language)
   val screenFormat get() = text(GameSetting.SCREEN_FORMAT, app.screenFormat)
