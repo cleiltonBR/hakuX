@@ -37,9 +37,9 @@ bool hle_present_frame(uint32_t *w, uint32_t *h);
 /* end: the frame drawn into the window's middle (sx, sy: its half size in
  * clip space, 1 the whole window), the rest black, through the display's
  * gamma ramp, and presented. fxaa: FXAA over each new frame first; average:
- * false samples a frame larger than its place bilinearly too (comparisons).
+ * false samples a frame larger than its place bilinearly too.
  * key: what hle_present_unchanged compares next. */
-void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, bool cas, float cas_sharpness, bool nis, float nis_sharpness, bool sgsr_compare, uint64_t key);
+void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, bool cas, float cas_sharpness, bool nis, float nis_sharpness, uint64_t key);
 /* GPU overlay: ready, NIS enabled/executed, failure, input/output dimensions,
  * selected path, CAS enabled/strength, and whether RCAS actually ran. */
 void hle_present_nis_status(int status[14]);
