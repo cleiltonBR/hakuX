@@ -1731,31 +1731,48 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
    * The core keeps its state in this process for one run, so the process
    * goes with the game.
    */
+  private var exitStarted = false
+
   private fun exitGame() {
-    /* The native core writes to private staging storage because SAF tree URIs
-     * are not filesystem paths. Once the game has stopped producing captures,
-     * copy every DDS/PNG file into the folder the user selected. Do this before
-     * killing this process so the export cannot be interrupted. */
-    val dumpPrefs = AppPrefs(this)
-    val dumpDestination = dumpPrefs.textureDumpFolderUri
-    if (dumpDestination != null) {
-      runCatching {
-        com.rfandango.haku_x.data.Storage.exportTextureDumps(this, dumpDestination)
-      }.onSuccess { count ->
-        Log.i(TAG, "texture dump: exported $count file(s) to selected folder")
-      }.onFailure { error ->
-        Log.e(TAG, "texture dump: automatic export failed", error)
-        Toast.makeText(this, "Falha ao copiar as texturas para a pasta escolhida: ${error.message ?: "erro"}", Toast.LENGTH_LONG).show()
+    if (exitStarted) return
+    exitStarted = true
+
+    /* Dump export can involve thousands of files and SAF provider I/O. Never
+     * perform it on SDL's/UI thread: that caused Android's "not responding"
+     * dialog when leaving a game with a large capture directory. */
+    val dumpDestination = AppPrefs(this).textureDumpFolderUri
+    Thread({
+      var exportError: Throwable? = null
+      if (dumpDestination != null) {
+        try {
+          val count = com.rfandango.haku_x.data.Storage.exportTextureDumps(this, dumpDestination)
+          Log.i(TAG, "texture dump: exported $count file(s) to selected folder")
+        } catch (error: Throwable) {
+          exportError = error
+          Log.e(TAG, "texture dump: automatic export failed", error)
+        }
       }
-    }
-    if (!launchedExternally) {
-      startActivity(
-        Intent(this, LauncherActivity::class.java)
-          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-      )
-    }
-    finish()
-    android.os.Process.killProcess(android.os.Process.myPid())
+      runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        exportError?.let { error ->
+          Toast.makeText(
+            this,
+            "Falha ao copiar as texturas para a pasta escolhida: ${error.message ?: "erro"}",
+            Toast.LENGTH_LONG,
+          ).show()
+        }
+        if (!launchedExternally) {
+          startActivity(
+            Intent(this, LauncherActivity::class.java)
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+          )
+        }
+        /* Let SDLActivity receive onDestroy and release its surface/window
+         * before Android reclaims this core activity. A forced process kill
+         * here can leave the device launcher with a stale fullscreen surface. */
+        finish()
+      }
+    }, "hakuX-exit-export").start()
   }
 
   /**
