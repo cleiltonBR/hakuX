@@ -284,7 +284,11 @@ static bool tex_custom_png_path(char *path, size_t path_size,
 
     int n = snprintf(path, path_size, "%s/tex_%08x_%ux%u_f%x.png", dir, id, w, h, fmt);
     if (n <= 0 || (size_t)n >= path_size) return false;
-    if (access(path, R_OK) == 0) return true;
+    if (access(path, R_OK) == 0) {
+        hle_log("hakuX-hle-front", "CUSTOMTEX lookup=exact id=%08x key=%ux%u fmt=%x path=%s",
+                id, w, h, fmt, path);
+        return true;
+    }
 
     /* Deduplicated dumps map the original guest key to the canonical image. */
     char index_path[PATH_MAX];
@@ -302,6 +306,8 @@ static bool tex_custom_png_path(char *path, size_t path_size,
                         access(alias_path, R_OK) == 0) {
                         fclose(index);
                         memcpy(path, alias_path, (size_t)an + 1);
+                        hle_log("hakuX-hle-front", "CUSTOMTEX lookup=alias id=%08x key=%ux%u fmt=%x path=%s",
+                                id, w, h, fmt, path);
                         return true;
                     }
                 }
@@ -332,6 +338,8 @@ static bool tex_custom_png_path(char *path, size_t path_size,
         if (file_fmt == fmt) {
             memcpy(path, candidate, (size_t)cn + 1);
             closedir(folder);
+            hle_log("hakuX-hle-front", "CUSTOMTEX lookup=format-fallback-exact id=%08x key=%ux%u fmt=%x path=%s",
+                    id, w, h, fmt, path);
             return true;
         }
         if (!fallback[0]) memcpy(fallback, candidate, (size_t)cn + 1);
@@ -339,8 +347,12 @@ static bool tex_custom_png_path(char *path, size_t path_size,
     closedir(folder);
     if (fallback[0]) {
         memcpy(path, fallback, strlen(fallback) + 1);
+        hle_log("hakuX-hle-front", "CUSTOMTEX lookup=format-fallback id=%08x key=%ux%u fmt=%x path=%s",
+                id, w, h, fmt, path);
         return true;
     }
+    hle_log("hakuX-hle-front", "CUSTOMTEX lookup=missing id=%08x key=%ux%u fmt=%x dir=%s",
+            id, w, h, fmt, dir);
     /* Keep the canonical path for a useful "not found" diagnostic. */
     return true;
 }
@@ -350,13 +362,7 @@ static bool tex_custom_png_exists(uint32_t id, uint32_t fmt, uint32_t w, uint32_
     char path[PATH_MAX];
     if (!tex_custom_png_path(path, sizeof(path), id, fmt, w, h)) return false;
     FILE *f = fopen(path, "rb");
-    if (!f) {
-        static unsigned missing_logged;
-        if (getenv("HAKUX_CUSTOM_TEXTURE_DIR") && missing_logged++ < 8) {
-            hle_log("hakuX-hle-front", "custom PNG not found: %s", path);
-        }
-        return false;
-    }
+    if (!f) return false;
     fclose(f);
     return true;
 }
@@ -377,11 +383,19 @@ static bool tex_custom_png_dimensions(uint32_t id, uint32_t fmt, uint32_t key_w,
               memcmp(header, sig, sizeof(sig)) == 0 &&
               png_be32(header + 8) == 13 && !memcmp(header + 12, "IHDR", 4);
     fclose(f);
-    if (!ok) return false;
+    if (!ok) {
+        hle_log("hakuX-hle-front", "CUSTOMTEX reject=invalid-IHDR id=%08x path=%s", id, path);
+        return false;
+    }
     uint32_t w = png_be32(header + 16), h = png_be32(header + 20);
     /* Bound allocations: at most 16384 per axis and 256 MiB decoded RGBA. */
-    if (!w || !h || w > 16384 || h > 16384 || (uint64_t)w * h * 4 > 256u * 1024u * 1024u)
+    if (!w || !h || w > 16384 || h > 16384 || (uint64_t)w * h * 4 > 256u * 1024u * 1024u) {
+        hle_log("hakuX-hle-front", "CUSTOMTEX reject=dimensions id=%08x png=%ux%u path=%s",
+                id, w, h, path);
         return false;
+    }
+    hle_log("hakuX-hle-front", "CUSTOMTEX validated id=%08x png=%ux%u path=%s",
+            id, w, h, path);
     *out_w = w;
     *out_h = h;
     return true;
@@ -510,6 +524,13 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
 {
     const HleResDesc d = *dp;
     const HleResInfo ri = *rip;
+    static unsigned customtex_probe_count;
+    if (customtex_probe_count < 96) {
+        customtex_probe_count++;
+        hle_log("hakuX-hle-front",
+                "CUSTOMTEX probe=%u id=%08x guest_fmt=%x size=%ux%u kind=%u",
+                customtex_probe_count, id, d.fmt, d.w, d.h, d.kind);
+    }
     const HleFmtInfo *fi = hle_fmt_info(d.fmt);
     bool p8 = d.fmt == HLE_XFMT_P8;
     if (!fi || (fi->flags & (HLE_FI_YUV | HLE_FI_DEPTH)) || (p8 && !npal)) {
@@ -568,6 +589,13 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
      * exact format used by the upload path, then the original guest format. */
     uint32_t png_key_fmt = oxfmt;
     bool png_found = png_size_ok && tex_custom_png_exists(id, png_key_fmt, d.w, d.h);
+    if (!getenv("HAKUX_CUSTOM_TEXTURE_DIR")) {
+        static bool missing_dir_logged;
+        if (!missing_dir_logged) {
+            missing_dir_logged = true;
+            hle_log("hakuX-hle-front", "CUSTOMTEX disabled-at-native: HAKUX_CUSTOM_TEXTURE_DIR is unset");
+        }
+    }
     if (png_size_ok && !png_found && d.fmt != oxfmt &&
         tex_custom_png_exists(id, d.fmt, d.w, d.h)) {
         png_key_fmt = d.fmt;
@@ -587,6 +615,10 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
         png_total = png_w * png_h * 4;
         uint8_t *png_dst = NULL;
         uint32_t png_off = arena_alloc(png_total, 16, &png_dst);
+        if (png_off == HLE_ARENA_FULL) {
+            hle_log("hakuX-hle-front", "CUSTOMTEX reject=arena-allocation id=%08x bytes=%u",
+                    id, png_total);
+        }
         if (png_off != HLE_ARENA_FULL &&
             tex_custom_png(id, png_key_fmt, d.w, d.h, png_w, png_h, depth, levels, faces,
                            png_dst, png_total)) {
@@ -608,8 +640,8 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
 
     if (png_found && !custom_png_loaded) {
         hle_log("hakuX-hle-front",
-                "custom PNG rejected: id=%08x key_fmt=%x original=%ux%u (invalid PNG, dimensions, decode, or allocation)",
-                id, png_key_fmt, d.w, d.h);
+                "CUSTOMTEX reject=decode-or-upload id=%08x key_fmt=%x original=%ux%u png=%ux%u",
+                id, png_key_fmt, d.w, d.h, png_w, png_h);
     }
 
     off = arena_alloc(total, 16, &dst);
@@ -700,6 +732,10 @@ texture_ready:
             g_file_set_contents(p, (const char *)dst, total, NULL);
             hle_log("hakuX-hle-front", "texdump %s (%u bytes)", p, total);
         }
+    }
+    if (custom_png_loaded) {
+        hle_log("hakuX-hle-front", "CUSTOMTEX result=queued-to-vulkan id=%08x size=%ux%u format=%x",
+                id, upload_w, upload_h, oxfmt);
     }
     HleCmdTex *c = hle_fe_begin(HLE_OP_TEX, sizeof(*c));
     c->id = id;
