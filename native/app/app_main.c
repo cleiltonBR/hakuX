@@ -677,6 +677,15 @@ EXPORT int SDL_main(int argc, char *argv[])
             nc_vk_driver_load(argv[i] + 9);
         }
     }
+    {
+        const char *custom_dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
+        if (custom_dir && *custom_dir) {
+            nc_log("hakuX-app", "CUSTOMTEX_ENV path=%s readable=%d", custom_dir,
+                   access(custom_dir, R_OK) == 0);
+        } else {
+            nc_log("hakuX-app", "CUSTOMTEX_ENV missing: no customtex_dir argument reached native core");
+        }
+    }
     nc_present_set_nis(nis_enabled, nis_sharpness);
     nc_present_set_lsfg(lsfg_dll_path, lsfg_multiplier, lsfg_performance != 0, lsfg_flow_scale);
     nc_options_apply(&opt);
