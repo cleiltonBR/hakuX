@@ -340,19 +340,40 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
             throw IllegalStateException("Não foi possível preparar a pasta interna de texturas.")
           }
           var importedPngs = 0
+          var importedBytes = 0L
+          val importedNames = mutableListOf<String>()
           documents.filter { it.isFile && (it.name?.endsWith(".png", true) == true || it.name?.equals("texture_aliases.txt", true) == true) }
             .forEach { document ->
               val name = document.name ?: throw IllegalStateException("Um PNG selecionado não possui nome.")
               val input = contentResolver.openInputStream(document.uri)
                 ?: throw IllegalStateException("Não foi possível ler $name da pasta selecionada.")
+              var copied = 0L
               input.use { stream ->
-                File(target, name).outputStream().use { output -> stream.copyTo(output) }
+                File(target, name).outputStream().use { output ->
+                  val buffer = ByteArray(64 * 1024)
+                  while (true) {
+                    val count = stream.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    copied += count
+                  }
+                }
               }
-              if (name.endsWith(".png", true)) importedPngs++
+              if (name.endsWith(".png", true)) {
+                importedPngs++
+                importedBytes += copied
+                if (importedNames.size < 24) importedNames += name
+              }
             }
-          Log.i(TAG, "custom PNG textures: source=$sourceUri imported=$importedPngs dir=${target.absolutePath}")
-          if (importedPngs > 0) args += "customtex_dir=${target.absolutePath}"
-          else Log.w(TAG, "custom PNG texture folder contains no PNG files: $sourceUri")
+          val mirrorPngs = target.listFiles()?.count { it.isFile && it.extension.equals("png", true) } ?: 0
+          Log.i(TAG, "CUSTOMTEX_IMPORT source=$sourceUri selected=${documents.size} imported=$importedPngs mirror=$mirrorPngs bytes=$importedBytes dir=${target.absolutePath}")
+          importedNames.forEach { Log.i(TAG, "CUSTOMTEX_FILE $it") }
+          if (importedPngs > 0 && mirrorPngs == importedPngs) {
+            args += "customtex_dir=${target.absolutePath}"
+            Log.i(TAG, "CUSTOMTEX_ARG added=${target.absolutePath}")
+          } else {
+            Log.e(TAG, "CUSTOMTEX_IMPORT invalid mirror: imported=$importedPngs mirror=$mirrorPngs source=$sourceUri")
+          }
         }.onFailure { Log.e(TAG, "custom PNG texture import failed; reselect the current folder in settings", it) }
       } ?: Log.w(TAG, "custom PNG textures enabled but no source folder is configured")
     }
