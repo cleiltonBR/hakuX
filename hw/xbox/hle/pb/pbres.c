@@ -218,6 +218,15 @@ static bool yuv_define(uint32_t id, const uint32_t h5[5], const HleResDesc *d)
         return false;
     }
     yuv_convert(src, pitch, d->w, d->h, d->fmt == HLE_XFMT_UYVY, dst);
+    /* YUY2/UYVY bypass tex_define(), so submit their converted original pixels
+     * here as well; otherwise these visible video/surface textures never enter
+     * the normal texture dump queue. */
+    if (!hle_tex_dump_submit(id, HLE_XFMT_LIN_A8R8G8B8, d->w, d->h, 1, 1, 1,
+                             dst, total)) {
+        hle_log("hakuX-hle-front",
+                "TEXDUMP skipped YUV id=%08x size=%ux%u format=%x bytes=%u",
+                id, d->w, d->h, d->fmt, total);
+    }
     static unsigned s_logged;
     if (s_logged++ < 4) {               /* movies: when their frames start converting */
         hle_log("hakuX-hle-front", "YUV texture %u: %ux%u %s converted (#%u of 4 logged)", id,
