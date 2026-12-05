@@ -351,6 +351,52 @@ static bool tex_custom_png_path(char *path, size_t path_size,
                 id, w, h, fmt, path);
         return true;
     }
+
+    /* HD replacements keep the guest texture ID but their PNG dimensions
+     * are intentionally larger than the original guest dimensions. If no
+     * exact-size file exists, resolve by ID and prefer the requested format;
+     * among equally ranked candidates, use the largest available image. */
+    folder = opendir(dir);
+    if (folder) {
+        struct dirent *hd_entry;
+        char hd_candidate[PATH_MAX] = "";
+        uint64_t hd_area = 0;
+        bool hd_format_match = false;
+        while ((hd_entry = readdir(folder)) != NULL) {
+            uint32_t file_id, file_w, file_h, file_fmt;
+            char tail;
+            if (sscanf(hd_entry->d_name, "tex_%8x_%ux%u_f%x.png%c",
+                       &file_id, &file_w, &file_h, &file_fmt, &tail) != 4 ||
+                file_id != id || !file_w || !file_h) {
+                continue;
+            }
+            char candidate[PATH_MAX];
+            int cn = snprintf(candidate, sizeof(candidate), "%s/%s", dir, hd_entry->d_name);
+            if (cn <= 0 || (size_t)cn >= sizeof(candidate) ||
+                access(candidate, R_OK) != 0) {
+                continue;
+            }
+            bool format_match = file_fmt == fmt;
+            uint64_t area = (uint64_t)file_w * file_h;
+            if (hd_candidate[0] &&
+                ((format_match && !hd_format_match) ||
+                 (format_match == hd_format_match && area <= hd_area))) {
+                continue;
+            }
+            memcpy(hd_candidate, candidate, (size_t)cn + 1);
+            hd_area = area;
+            hd_format_match = format_match;
+        }
+        closedir(folder);
+        if (hd_candidate[0]) {
+            memcpy(path, hd_candidate, strlen(hd_candidate) + 1);
+            hle_log("hakuX-hle-front",
+                    "CUSTOMTEX lookup=hd-id-fallback id=%08x original=%ux%u fmt=%x selected=%s",
+                    id, w, h, fmt, path);
+            return true;
+        }
+    }
+
     hle_log("hakuX-hle-front", "CUSTOMTEX lookup=missing id=%08x key=%ux%u fmt=%x dir=%s",
             id, w, h, fmt, dir);
     /* Keep the canonical path for a useful "not found" diagnostic. */
