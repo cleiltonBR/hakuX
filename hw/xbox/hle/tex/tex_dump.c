@@ -28,8 +28,7 @@ static int g_dump_format = 0; /* 0 DDS, 1 PNG, 2 both */
 typedef struct TexDumpSeen {
     struct TexDumpSeen *next;
     uint64_t hash;
-    uint32_t id, format, width, height, size;
-    uint8_t *pixels;
+    uint32_t id, format, width, height, size, crc;
 } TexDumpSeen;
 static TexDumpSeen *g_dump_seen;
 
@@ -269,9 +268,7 @@ static bool dump_find_duplicate(const TexDumpItem *item, uint32_t *canonical_id,
     for (TexDumpSeen *it = g_dump_seen; it; it = it->next) {
         if (it->hash == hash && it->format == item->format &&
             it->width == item->width && it->height == item->height &&
-            it->size == item->size) {
-            /* Hashes are an index, never proof of equality. */
-            if (memcmp(it->pixels, item->pixels, item->size) == 0) {
+            it->size == item->size && it->crc == png_crc32(item->pixels, item->size)) {
                 *canonical_id = it->id; *canonical_format = it->format;
                 *canonical_width = it->width; *canonical_height = it->height;
                 return true;
@@ -285,10 +282,8 @@ static bool dump_remember(const TexDumpItem *item)
 {
     TexDumpSeen *seen = calloc(1, sizeof(*seen));
     if (!seen) return false;
-    seen->pixels = malloc(item->size);
-    if (!seen->pixels) { free(seen); return false; }
-    memcpy(seen->pixels, item->pixels, item->size);
     seen->hash = dump_hash64(item);
+    seen->crc = png_crc32(item->pixels, item->size);
     seen->id = item->id; seen->format = item->format;
     seen->width = item->width; seen->height = item->height; seen->size = item->size;
     seen->next = g_dump_seen;
