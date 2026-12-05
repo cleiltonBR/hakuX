@@ -3,7 +3,7 @@
 
 #include <pthread.h>
 
-#define TEX_DUMP_QUEUE_LIMIT 4
+#define TEX_DUMP_QUEUE_BYTES_LIMIT (64u * 1024u * 1024u)
 
 typedef struct TexDumpItem {
     struct TexDumpItem *next;
@@ -17,6 +17,9 @@ static pthread_cond_t g_dump_cond = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t g_dump_idle = PTHREAD_COND_INITIALIZER;
 static TexDumpItem *g_dump_head, *g_dump_tail;
 static unsigned g_dump_queued, g_dump_active;
+static uint64_t g_dump_pending_bytes;
+static pthread_cond_t g_dump_space = PTHREAD_COND_INITIALIZER;
+static uint64_t g_dump_submitted, g_dump_saved, g_dump_duplicates, g_dump_failed, g_dump_unsupported, g_dump_backpressure;
 static char g_dump_dir[PATH_MAX];
 static int g_dump_format = 0; /* 0 DDS, 1 PNG, 2 both */
 
@@ -257,31 +260,39 @@ static uint64_t dump_hash64(const TexDumpItem *item)
     return hash;
 }
 
-static bool dump_deduplicate(const TexDumpItem *item, uint32_t *canonical_id,
-                            uint32_t *canonical_format, uint32_t *canonical_width,
-                            uint32_t *canonical_height)
+static bool dump_find_duplicate(const TexDumpItem *item, uint32_t *canonical_id,
+                                uint32_t *canonical_format, uint32_t *canonical_width,
+                                uint32_t *canonical_height)
 {
     const uint64_t hash = dump_hash64(item);
-    pthread_mutex_lock(&g_dump_lock);
     for (TexDumpSeen *it = g_dump_seen; it; it = it->next) {
         if (it->hash == hash && it->format == item->format &&
             it->width == item->width && it->height == item->height &&
             it->size == item->size) {
-            *canonical_id = it->id; *canonical_format = it->format;
-            *canonical_width = it->width; *canonical_height = it->height;
-            pthread_mutex_unlock(&g_dump_lock);
-            return true;
+            /* Hashes are an index, never proof of equality. */
+            if (memcmp(it->pixels, item->pixels, item->size) == 0) {
+                *canonical_id = it->id; *canonical_format = it->format;
+                *canonical_width = it->width; *canonical_height = it->height;
+                return true;
+            }
         }
     }
-    TexDumpSeen *seen = calloc(1, sizeof(*seen));
-    if (seen) {
-        seen->hash = hash;
-        seen->id=item->id; seen->format=item->format;
-        seen->width=item->width; seen->height=item->height; seen->size=item->size;
-        seen->next=g_dump_seen; g_dump_seen=seen;
-    }
-    pthread_mutex_unlock(&g_dump_lock);
     return false;
+}
+
+static bool dump_remember(const TexDumpItem *item)
+{
+    TexDumpSeen *seen = calloc(1, sizeof(*seen));
+    if (!seen) return false;
+    seen->pixels = malloc(item->size);
+    if (!seen->pixels) { free(seen); return false; }
+    memcpy(seen->pixels, item->pixels, item->size);
+    seen->hash = dump_hash64(item);
+    seen->id = item->id; seen->format = item->format;
+    seen->width = item->width; seen->height = item->height; seen->size = item->size;
+    seen->next = g_dump_seen;
+    g_dump_seen = seen;
+    return true;
 }
 
 static void dump_write_alias(const TexDumpItem *item, uint32_t id, uint32_t format,
@@ -309,22 +320,34 @@ static void *tex_dump_worker(void *unused)
         g_dump_queued--; g_dump_active++;
         pthread_mutex_unlock(&g_dump_lock);
         uint32_t canonical_id=0, canonical_format=0, canonical_width=0, canonical_height=0;
-        bool duplicate = dump_deduplicate(item, &canonical_id, &canonical_format,
-                                          &canonical_width, &canonical_height);
+        pthread_mutex_lock(&g_dump_lock);
+        bool duplicate = dump_find_duplicate(item, &canonical_id, &canonical_format,
+                                              &canonical_width, &canonical_height);
+        pthread_mutex_unlock(&g_dump_lock);
         bool ok = true;
         if (duplicate) {
             dump_write_alias(item, canonical_id, canonical_format, canonical_width, canonical_height);
-            fprintf(stderr, "hakuX texture dump: duplicate %08x -> %08x (payload skipped)\\n",
-                    item->id, canonical_id);
+            g_dump_duplicates++;
         } else {
             if (g_dump_format != 1) ok = dump_write_dds(item);
             if (g_dump_format != 0) ok = dump_write_png(item) && ok;
+            if (ok) {
+                pthread_mutex_lock(&g_dump_lock);
+                if (!dump_remember(item)) ok = false;
+                pthread_mutex_unlock(&g_dump_lock);
+            }
+            if (ok) g_dump_saved++;
         }
-        if (!ok) fprintf(stderr, "hakuX texture dump: failed to write texture %u\\n", item->id);
+        if (!ok) {
+            g_dump_failed++;
+            fprintf(stderr, "hakuX texture dump: failed to persist texture %08x\\n", item->id);
+        }
         free(item->pixels); free(item);
         pthread_mutex_lock(&g_dump_lock);
         g_dump_active--;
+        g_dump_pending_bytes -= completed_size;
         if (!g_dump_queued && !g_dump_active) pthread_cond_broadcast(&g_dump_idle);
+        pthread_cond_broadcast(&g_dump_space);
         pthread_mutex_unlock(&g_dump_lock);
     }
     return NULL;
@@ -348,19 +371,36 @@ bool hle_tex_dump_submit(uint32_t id, uint32_t format, uint32_t width, uint32_t 
                          const void *pixels, uint32_t size)
 {
     pthread_once(&g_dump_once, tex_dump_start);
-    if (!g_dump_dir[0] || !pixels || !size || !width || !height ||
-        (format != 0x0C && format != 0x0E && format != 0x0F && format != 0x06 && format != 0x12)) return false;
+    if (!g_dump_dir[0] || !pixels || !size || !width || !height) return false;
+    if (format != 0x0C && format != 0x0E && format != 0x0F && format != 0x06 && format != 0x12) {
+        pthread_mutex_lock(&g_dump_lock);
+        g_dump_unsupported++;
+        pthread_mutex_unlock(&g_dump_lock);
+        return false;
+    }
     TexDumpItem *item = calloc(1, sizeof(*item)); if (!item) return false;
     item->pixels = malloc(size); if (!item->pixels) { free(item); return false; }
     memcpy(item->pixels, pixels, size);
     item->id=id; item->format=format; item->width=width; item->height=height;
     item->depth=depth; item->levels=levels; item->faces=faces; item->size=size;
     pthread_mutex_lock(&g_dump_lock);
-    if (g_dump_queued >= TEX_DUMP_QUEUE_LIMIT) {
-        pthread_mutex_unlock(&g_dump_lock); free(item->pixels); free(item); return false;
+    /* Back-pressure instead of silently dropping a texture when the worker
+     * falls behind. A single oversized texture is allowed when the queue is empty. */
+    while (g_dump_pending_bytes &&
+           (g_dump_pending_bytes > TEX_DUMP_QUEUE_BYTES_LIMIT ||
+            size > TEX_DUMP_QUEUE_BYTES_LIMIT - MIN(g_dump_pending_bytes,
+                                                     (uint64_t)TEX_DUMP_QUEUE_BYTES_LIMIT))) {
+        g_dump_backpressure++;
+        pthread_cond_wait(&g_dump_space, &g_dump_lock);
     }
     if (g_dump_tail) g_dump_tail->next=item; else g_dump_head=item;
-    g_dump_tail=item; g_dump_queued++; pthread_cond_signal(&g_dump_cond);
+    g_dump_tail=item; g_dump_queued++; g_dump_pending_bytes += size; g_dump_submitted++;
+    pthread_cond_signal(&g_dump_cond);
+    if ((g_dump_submitted & 63u) == 0)
+        fprintf(stderr, "hakuX texture dump: submitted=%llu saved=%llu duplicate=%llu failed=%llu unsupported=%llu waits=%llu\\n",
+                (unsigned long long)g_dump_submitted, (unsigned long long)g_dump_saved,
+                (unsigned long long)g_dump_duplicates, (unsigned long long)g_dump_failed,
+                (unsigned long long)g_dump_unsupported, (unsigned long long)g_dump_backpressure);
     pthread_mutex_unlock(&g_dump_lock); return true;
 }
 
