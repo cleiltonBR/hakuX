@@ -331,20 +331,37 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
           if (!source.exists() || !source.isDirectory) {
             throw IllegalStateException("A pasta PNG foi movida ou renomeada. Selecione o novo diretório nas configurações.")
           }
-          val documents = source.listFiles()
           val target = File(filesDir, "custom-textures/${gameKey()}")
-          /* Rebuild the mirror from scratch on every launch. This prevents an
-           * old SAF folder (or stale files after a rename) from being reused. */
+          /* SAF folders can contain one or more nested directories. The old
+           * top-level-only scan silently imported zero PNGs in that layout. */
           target.deleteRecursively()
           if (!target.mkdirs() && !target.isDirectory) {
             throw IllegalStateException("Não foi possível preparar a pasta interna de texturas.")
           }
+          val documents = mutableListOf<DocumentFile>()
+          val visited = mutableSetOf<String>()
+          fun collectPngs(directory: DocumentFile, depth: Int) {
+            if (depth > 32 || !visited.add(directory.uri.toString())) return
+            directory.listFiles().forEach { child ->
+              when {
+                child.isDirectory -> collectPngs(child, depth + 1)
+                child.isFile && (child.name?.endsWith(".png", true) == true ||
+                  child.name?.equals("texture_aliases.txt", true) == true) -> documents += child
+              }
+            }
+          }
+          collectPngs(source, 0)
           var importedPngs = 0
           var importedBytes = 0L
+          var importFailed = false
           val importedNames = mutableListOf<String>()
-          documents.filter { it.isFile && (it.name?.endsWith(".png", true) == true || it.name?.equals("texture_aliases.txt", true) == true) }
-            .forEach { document ->
-              val name = document.name ?: throw IllegalStateException("Um PNG selecionado não possui nome.")
+          val outputNames = mutableSetOf<String>()
+          documents.forEach { document ->
+            val name = document.name ?: throw IllegalStateException("Um arquivo PNG selecionado não possui nome.")
+            if (!outputNames.add(name.lowercase(java.util.Locale.ROOT))) {
+              importFailed = true
+              Log.e(TAG, "CUSTOMTEX_IMPORT duplicate filename=$name; refusing to overwrite another texture")
+            } else {
               val input = contentResolver.openInputStream(document.uri)
                 ?: throw IllegalStateException("Não foi possível ler $name da pasta selecionada.")
               var copied = 0L
@@ -360,19 +377,23 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
                 }
               }
               if (name.endsWith(".png", true)) {
-                importedPngs++
-                importedBytes += copied
-                if (importedNames.size < 24) importedNames += name
+                if (copied <= 0L) importFailed = true
+                else {
+                  importedPngs++
+                  importedBytes += copied
+                  if (importedNames.size < 24) importedNames += name
+                }
               }
             }
+          }
           val mirrorPngs = target.listFiles()?.count { it.isFile && it.extension.equals("png", true) } ?: 0
-          Log.i(TAG, "CUSTOMTEX_IMPORT source=$sourceUri selected=${documents.size} imported=$importedPngs mirror=$mirrorPngs bytes=$importedBytes dir=${target.absolutePath}")
+          Log.i(TAG, "CUSTOMTEX_IMPORT source=$sourceUri scanned=${visited.size} selected=${documents.size} imported=$importedPngs mirror=$mirrorPngs bytes=$importedBytes dir=${target.absolutePath}")
           importedNames.forEach { Log.i(TAG, "CUSTOMTEX_FILE $it") }
-          if (importedPngs > 0 && mirrorPngs == importedPngs) {
+          if (!importFailed && importedPngs > 0 && mirrorPngs == importedPngs && importedBytes > 0L) {
             args += "customtex_dir=${target.absolutePath}"
             Log.i(TAG, "CUSTOMTEX_ARG added=${target.absolutePath}")
           } else {
-            Log.e(TAG, "CUSTOMTEX_IMPORT invalid mirror: imported=$importedPngs mirror=$mirrorPngs source=$sourceUri")
+            Log.e(TAG, "CUSTOMTEX_IMPORT invalid mirror: imported=$importedPngs mirror=$mirrorPngs bytes=$importedBytes failed=$importFailed source=$sourceUri")
           }
         }.onFailure { Log.e(TAG, "custom PNG texture import failed; reselect the current folder in settings", it) }
       } ?: Log.w(TAG, "custom PNG textures enabled but no source folder is configured")
