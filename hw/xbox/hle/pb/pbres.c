@@ -762,8 +762,12 @@ texture_ready:
      * off the render thread. */
     /* A replacement is not an original game texture: never feed it back into
      * the texture dump, otherwise custom PNGs overwrite the original captures. */
-    if (!custom_png_loaded)
-        hle_tex_dump_submit(id, oxfmt, upload_w, upload_h, depth, levels, faces, dst, total);
+    if (!custom_png_loaded && getenv("HAKUX_TEXTURE_DUMP_DIR") &&
+        !hle_tex_dump_submit(id, oxfmt, upload_w, upload_h, depth, levels, faces, dst, total)) {
+        hle_log("hakuX-hle-front",
+                "TEXDUMP submit-failed id=%08x format=%x size=%ux%u depth=%u levels=%u faces=%u bytes=%u",
+                id, oxfmt, upload_w, upload_h, depth, levels, faces, total);
+    }
     {   /* debug: HAKUX_HLE_TEXDUMP=<id>, that texture's linear texels once */
         static int64_t want = -2;
         if (want == -2) {
