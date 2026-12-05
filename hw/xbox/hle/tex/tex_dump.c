@@ -261,18 +261,20 @@ static uint64_t dump_hash64(const TexDumpItem *item)
 }
 
 static bool dump_find_duplicate(const TexDumpItem *item, uint32_t *canonical_id,
-                                uint32_t *canonical_format, uint32_t *canonical_width,
-                                uint32_t *canonical_height)
+                                 uint32_t *canonical_format, uint32_t *canonical_width,
+                                 uint32_t *canonical_height)
 {
     const uint64_t hash = dump_hash64(item);
+    const uint32_t crc = png_crc32(item->pixels, item->size);
     for (TexDumpSeen *it = g_dump_seen; it; it = it->next) {
-        if (it->hash == hash && it->format == item->format &&
-            it->width == item->width && it->height == item->height &&
-            it->size == item->size && it->crc == png_crc32(item->pixels, item->size)) {
-                *canonical_id = it->id; *canonical_format = it->format;
-                *canonical_width = it->width; *canonical_height = it->height;
-                return true;
-            }
+        if (it->hash == hash && it->crc == crc &&
+            it->format == item->format && it->width == item->width &&
+            it->height == item->height && it->size == item->size) {
+            *canonical_id = it->id;
+            *canonical_format = it->format;
+            *canonical_width = it->width;
+            *canonical_height = it->height;
+            return true;
         }
     }
     return false;
