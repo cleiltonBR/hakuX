@@ -29,6 +29,7 @@ typedef struct TexDumpSeen {
     struct TexDumpSeen *next;
     uint64_t hash;
     uint32_t id, format, width, height, size;
+    uint8_t *pixels;
 } TexDumpSeen;
 static TexDumpSeen *g_dump_seen;
 
@@ -342,6 +343,7 @@ static void *tex_dump_worker(void *unused)
             g_dump_failed++;
             fprintf(stderr, "hakuX texture dump: failed to persist texture %08x\\n", item->id);
         }
+        uint32_t completed_size = item->size;
         free(item->pixels); free(item);
         pthread_mutex_lock(&g_dump_lock);
         g_dump_active--;
