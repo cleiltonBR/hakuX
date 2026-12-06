@@ -4936,6 +4936,18 @@ void hle_pbd_restored(void)
 {
     g_restored_until = g_pd.swaps + 120;
     g_restored_display = true;
+
+    /* A load restores guest RAM and NV2A registers, not the host-side
+     * texture objects created while booting the XBE. Their cached contents
+     * may describe the pre-load RAM and bypass the PNG replacement lookup.
+     * Drop the texture table now: subsequent binds rebuild each texture
+     * from the restored guest memory and run the custom PNG resolver again. */
+    const uint32_t cached_textures = g_pd.ntex;
+    tex_flush();
+    hle_log("hakuX-hle-pb",
+            "savestate: invalidated %u cached textures; rebuilding from restored guest memory",
+            cached_textures);
+
     /* the loaded memory is newer than any image: no landing over it (the
      * frame on screen is guarded again at its swap, a target at its next
      * draw) */
