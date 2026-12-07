@@ -28,7 +28,17 @@ val hasCiKeystore = ciKeystoreFile.exists() &&
   !ciStorePassword.isNullOrBlank() &&
   !ciKeyAlias.isNullOrBlank() &&
   !ciKeyPassword.isNullOrBlank()
-val ciVersionCode = providers.gradleProperty("ciVersionCode").orNull?.toIntOrNull() ?: 10
+/* The versionCode is deliberately fixed, never the CI run number: Android
+ * refuses to install an APK whose versionCode is lower than the installed
+ * one, so a run-number versionCode made it impossible to go back to an
+ * older build without uninstalling first (and losing data). With one
+ * fixed code, every CI build installs over every other, newer or older,
+ * as long as the signing key matches (the permanent CI keystore). The
+ * value must stay above every run-number versionCode ever shipped
+ * (about 1079 when this was fixed), or the first fixed build would
+ * itself be a downgrade. The workflow still passes -PciVersionCode; it
+ * is intentionally ignored. */
+val fixedVersionCode = 1000000
 
 android {
   namespace = "com.rfandango.haku_x"
@@ -41,7 +51,7 @@ android {
     minSdk = 28
     targetSdk = 36
 
-    versionCode = maxOf(10, ciVersionCode)
+    versionCode = fixedVersionCode
     versionName = "1.3.0"
 
     ndk {
