@@ -400,21 +400,23 @@ static void dump_write_alias(const TexDumpItem *item, uint32_t id, uint32_t form
 }
 
 /* Content-hash index (texture_hashes.txt in the dump dir). One line per
- * dumped texture key: "<id> <w>x<h> f<fmt> <hash64 hex> <crc32 hex>".
+ * dumped texture key: "<id> <w>x<h> f<fmt> <hash64 hex> <crc32 hex>",
+ * where <id> is the texture's guest data address (see
+ * hle_draw_tex_define in pbres.c) — stable across sessions and savestate
+ * loads, unlike the host object id it replaced.
  *
  * Why this exists: the dump filename (and the custom PNG that takes its
- * name) is keyed only by ID + dimensions + format, so two different
- * surfaces can share one name — either because the game reuses the same
- * texture ID for both, or because identical bytes at dump time made one
- * an alias of the other. The user then edits one PNG and it lands on both
- * surfaces (a floor texture on a wall). The loader imports this index
- * with the custom PNGs and only applies a replacement when the original
- * texture's current content hash matches the hash recorded for that file
- * at dump time. A missing index (old dumps, community HD packs) keeps
- * the previous filename-only behaviour, so nothing already shipped
- * breaks. Duplicates get no line of their own: the canonical texture's
- * line is the content hash, and the loader checks the alias target's
- * line. */
+ * name) is keyed by guest address + dimensions + format, so two different
+ * surfaces can still share one name — guest memory is reused, or
+ * identical bytes at dump time made one an alias of the other. The user
+ * then edits one PNG and it lands on both surfaces (a floor texture on
+ * a wall). The loader imports this index with the custom PNGs and only
+ * applies a replacement when the original texture's current content
+ * hash matches the hash recorded for that file at dump time. A missing
+ * index (old dumps, community HD packs) keeps the previous filename-only
+ * behaviour, so nothing already shipped breaks. Duplicates get no line
+ * of their own: the canonical texture's line is the content hash, and
+ * the loader checks the alias target's line. */
 typedef struct TexDumpHash {
     struct TexDumpHash *next;
     uint32_t id, format, width, height;

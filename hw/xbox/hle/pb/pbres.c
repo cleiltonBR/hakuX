@@ -202,8 +202,10 @@ static void yuv_convert(const uint8_t *src, uint32_t pitch, uint32_t w, uint32_t
 
 /* A YUY2 / UYVY texture's texels converted to A8R8G8B8 into the arena as
  * object id's image (HLE_OP_TEX), sent as a linear A8R8G8B8 texture (texel
- * coordinates like the source); false if they can't be. */
-static bool yuv_define(uint32_t id, const uint32_t h5[5], const HleResDesc *d)
+ * coordinates like the source); false if they can't be. key is the
+ * texture's guest data address (see hle_draw_tex_define): the dump
+ * filename is keyed by it, not by the host object id. */
+static bool yuv_define(uint32_t id, uint32_t key, const uint32_t h5[5], const HleResDesc *d)
 {
     uint32_t pitch;
     uint32_t off0 = hle_res_subresource(d, 0, 0, &pitch);
@@ -221,7 +223,7 @@ static bool yuv_define(uint32_t id, const uint32_t h5[5], const HleResDesc *d)
     /* YUY2/UYVY bypass tex_define(), so submit their converted original pixels
      * here as well; otherwise these visible video/surface textures never enter
      * the normal texture dump queue. */
-    if (!hle_tex_dump_submit(id, HLE_XFMT_LIN_A8R8G8B8, d->w, d->h, 1, 1, 1,
+    if (!hle_tex_dump_submit(key, HLE_XFMT_LIN_A8R8G8B8, d->w, d->h, 1, 1, 1,
                              dst, total)) {
         hle_log("hakuX-hle-front",
                 "TEXDUMP skipped YUV id=%08x size=%ux%u format=%x bytes=%u",
@@ -285,11 +287,13 @@ static uint32_t png_be32(const uint8_t *p)
            (uint32_t)p[2] << 8 | (uint32_t)p[3];
 }
 
-/* Resolve the replacement PNG for (id, fmt, w, h). On success *res_* holds
- * the key the file was recorded under: the requested key for an exact
- * match, the canonical key for an alias, the candidate file's key for a
- * format fallback. The caller needs that key for content-hash
- * verification: the file's name alone does not identify its content. */
+/* Resolve the replacement PNG for (id, fmt, w, h), where id is the
+ * texture's guest data address (see hle_draw_tex_define), not the host
+ * object id. On success *res_* holds the key the file was recorded under:
+ * the requested key for an exact match, the canonical key for an alias,
+ * the candidate file's key for a format fallback. The caller needs that
+ * key for content-hash verification: the file's name alone does not
+ * identify its content. */
 static bool tex_custom_png_path(char *path, size_t path_size,
                                   uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
                                   uint32_t *res_id, uint32_t *res_w, uint32_t *res_h,
@@ -389,12 +393,16 @@ static bool tex_custom_png_path(char *path, size_t path_size,
         return true;
     }
 
-    /* Do not fall back by ID alone. Xbox resource IDs can be reused for
-     * unrelated textures; selecting an arbitrary larger PNG here can place
-     * a weapon/menu texture on a wall or another UI surface. HD replacements
-     * are still supported when their filename keeps the original guest key
-     * (ID + original dimensions + format); the PNG's IHDR supplies its larger
-     * upload dimensions. Ambiguous or missing keys must keep the original. */
+    /* Do not fall back by guest address alone across formats, and never
+     * by the host object id: guest memory is reused, so two unrelated
+     * textures can share one address at different times; selecting an
+     * arbitrary larger PNG here can place a weapon/menu texture on a wall
+     * or another UI surface. HD replacements are still supported when
+     * their filename keeps the original guest key (guest data address +
+     * original dimensions + format); the PNG's IHDR supplies its larger
+     * upload dimensions. Ambiguous or missing keys must keep the original;
+     * the content-hash check is the final arbiter when a hash was
+     * recorded for the file. */
 
     hle_log("hakuX-hle-front", "CUSTOMTEX lookup=missing id=%08x key=%ux%u fmt=%x dir=%s",
             id, w, h, fmt, dir);
@@ -424,8 +432,9 @@ static bool tex_custom_png_resolve(uint32_t id, uint32_t fmt, uint32_t w, uint32
 }
 
 /* Read and validate the replacement's actual dimensions before reserving
- * upload memory. The filename remains keyed to the ORIGINAL dump dimensions,
- * so HD replacements keep the same stable tex_<id>_<original WxH>_f<fmt>.png name. */
+ * upload memory. The filename remains keyed to the ORIGINAL dump dimensions
+ * (and the texture's guest data address), so HD replacements keep the same
+ * stable tex_<address>_<original WxH>_f<fmt>.png name. */
 static bool tex_custom_png_dimensions(uint32_t id, uint32_t fmt, uint32_t key_w, uint32_t key_h,
                                       uint32_t *out_w, uint32_t *out_h)
 {
@@ -574,7 +583,8 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t key_w, uint32_t k
 
 /* Content-hash index (texture_hashes.txt in the custom-textures dir,
  * imported with the PNGs): one line per dumped texture key, "<id> <w>x<h>
- * f<fmt> <hash64 hex> <crc32 hex>". Loaded once per session — the import
+ * f<fmt> <hash64 hex> <crc32 hex>", where <id> is the texture's guest
+ * data address (see hle_draw_tex_define). Loaded once per session — the import
  * copies the folder before the game starts, so it cannot change while
  * playing. Last occurrence wins per key. */
 typedef struct TexHashEntry {
@@ -667,8 +677,12 @@ static bool tex_custom_png_content_ok(uint32_t key_id, uint32_t key_w, uint32_t 
 
 /* The texels of texture d (header words h5; P8: palette pal, npal entries)
  * unswizzled or converted into the arena as object id's image (HLE_OP_TEX);
- * false if they can't be (format, memory, arena). */
-static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
+ * false if they can't be (format, memory, arena). id is the host object
+ * id (HLE_OP_TEX, the back end's table); key is the texture's guest data
+ * address (h5[1] masked, see hle_draw_tex_define) and is the only thing
+ * the dump filename, the PNG lookup and the content-hash index are keyed
+ * by — the host id is a per-session counter and must never name a file. */
+static bool tex_define(uint32_t id, uint32_t key, const uint32_t h5[5], const HleResDesc *dp,
                        const HleResInfo *rip, const uint32_t *pal, uint32_t npal)
 {
     const HleResDesc d = *dp;
@@ -677,8 +691,8 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     if (customtex_probe_count < 96) {
         customtex_probe_count++;
         hle_log("hakuX-hle-front",
-                "CUSTOMTEX probe=%u id=%08x guest_fmt=%x size=%ux%u kind=%u",
-                customtex_probe_count, id, d.fmt, d.w, d.h, d.kind);
+                "CUSTOMTEX probe=%u id=%08x key=%08x guest_fmt=%x size=%ux%u kind=%u",
+                customtex_probe_count, id, key, d.fmt, d.w, d.h, d.kind);
     }
     const HleFmtInfo *fi = hle_fmt_info(d.fmt);
     bool p8 = d.fmt == HLE_XFMT_P8;
@@ -739,7 +753,8 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     bool png_size_ok = depth == 1 && faces == 1 && d.w && d.h;
     /* Dump names may carry the guest Xbox format while the upload path uses
      * a host-expanded format (P8/DXT/4444). Probe both keys, preferring the
-     * exact format used by the upload path, then the original guest format. */
+     * exact format used by the upload path, then the original guest format.
+     * Both probes use the guest data address, never the host object id. */
     uint32_t png_key_fmt = oxfmt;
     char png_path[PATH_MAX];
     uint32_t png_res_id = 0, png_res_w = 0, png_res_h = 0, png_res_fmt = 0;
@@ -752,10 +767,10 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
         }
     }
     if (png_size_ok) {
-        png_found = tex_custom_png_resolve(id, oxfmt, d.w, d.h, png_path, sizeof(png_path),
+        png_found = tex_custom_png_resolve(key, oxfmt, d.w, d.h, png_path, sizeof(png_path),
                                            &png_res_id, &png_res_w, &png_res_h, &png_res_fmt);
         if (!png_found && d.fmt != oxfmt &&
-            tex_custom_png_resolve(id, d.fmt, d.w, d.h, png_path, sizeof(png_path),
+            tex_custom_png_resolve(key, d.fmt, d.w, d.h, png_path, sizeof(png_path),
                                    &png_res_id, &png_res_w, &png_res_h, &png_res_fmt)) {
             png_key_fmt = d.fmt;
             png_found = true;
@@ -843,7 +858,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
         png_found = false;
     }
     if (png_found &&
-        tex_custom_png_dimensions(id, png_key_fmt, d.w, d.h, &png_w, &png_h) &&
+        tex_custom_png_dimensions(png_res_id, png_res_fmt, d.w, d.h, &png_w, &png_h) &&
         png_w <= UINT32_MAX / 4 / png_h) {
         png_total = png_w * png_h * 4;
         uint8_t *png_dst = NULL;
@@ -853,7 +868,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
                     id, png_total);
         }
         if (png_off != HLE_ARENA_FULL &&
-            tex_custom_png(id, png_key_fmt, d.w, d.h, png_w, png_h, depth, levels, faces,
+            tex_custom_png(png_res_id, png_res_fmt, d.w, d.h, png_w, png_h, depth, levels, faces,
                            png_dst, png_total)) {
             off = png_off;
             dst = png_dst;
@@ -881,7 +896,7 @@ texture_ready:
     /* A replacement is not an original game texture: never feed it back into
      * the texture dump, otherwise custom PNGs overwrite the original captures. */
     if (!custom_png_loaded && getenv("HAKUX_TEXTURE_DUMP_DIR") &&
-        !hle_tex_dump_submit(id, oxfmt, upload_w, upload_h, depth, levels, faces, dst, total)) {
+        !hle_tex_dump_submit(key, oxfmt, upload_w, upload_h, depth, levels, faces, dst, total)) {
         hle_log("hakuX-hle-front",
                 "TEXDUMP submit-failed id=%08x format=%x size=%ux%u depth=%u levels=%u faces=%u bytes=%u",
                 id, oxfmt, upload_w, upload_h, depth, levels, faces, total);
@@ -943,10 +958,23 @@ uint32_t hle_draw_tex_define(uint32_t id, const uint32_t h5[5], const uint32_t *
         return 0;
     }
     *bytes = ri.bytes;
+    /* The file key for this texture: its guest data address (h5[1] masked
+     * to the physical address, the same pa texture() keys the PbTex table
+     * by). It is stable across sessions for the same game and texture —
+     * the game's allocator puts the same texture at the same address, and
+     * a savestate restores guest RAM, so the address is exactly the one
+     * the texture was dumped at. The host object id must never name a
+     * file: it is a per-session counter (g_pd.next_id, set to 1 only at
+     * hle_pbd_start), so the same texture gets a different id whenever
+     * the definition order changes — and after a savestate load, when
+     * tex_flush() drops the table without resetting the counter, every
+     * re-defined texture gets a fresh id past the boot phase's count and
+     * no custom PNG ever matches again. */
+    uint32_t key = hle_res_data_pa(h5[1]);
     if (d.fmt == HLE_XFMT_YUY2 || d.fmt == HLE_XFMT_UYVY) {
-        return yuv_define(id, h5, &d) ? id : 0;        /* movies: converted to A8R8G8B8 */
+        return yuv_define(id, key, h5, &d) ? id : 0;   /* movies: converted to A8R8G8B8 */
     }
-    return tex_define(id, h5, &d, &ri, pal, npal) ? id : 0;
+    return tex_define(id, key, h5, &d, &ri, pal, npal) ? id : 0;
 }
 
 /* The overlay is not a texture object: the video decoder rewrites it every
