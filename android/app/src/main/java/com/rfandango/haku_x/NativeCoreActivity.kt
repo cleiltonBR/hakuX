@@ -1,5 +1,6 @@
 package com.rfandango.haku_x
 
+import android.animation.ValueAnimator
 import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.Context
@@ -9,9 +10,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.input.InputManager
@@ -1412,24 +1416,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
   }
 
   /** HakuX FSR quick menu; the full list scrolls on compact screens. */
-  /** A section heading inside the quick panel ("IMAGEM E GRÁFICOS"). */
-  private fun quickSection(text: String): TextView = TextView(this).apply {
-    this.text = text
-    setTextColor(Color.rgb(155, 230, 154))
-    textSize = 12f
-    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-    letterSpacing = 0.08f
-    setPadding(0, dp(12), 0, dp(4))
-  }
-
-  /** The dark green card every quick-panel row sits on. */
-  private fun quickCard(): GradientDrawable = GradientDrawable().apply {
-    setColor(Color.rgb(16, 27, 18))
-    cornerRadius = dp(12).toFloat()
-    setStroke(dp(1), Color.rgb(57, 122, 64))
-  }
-
-  /** A switch row: title, summary, green Switch on the right. */
+  /** A switch row: title, green Switch on the right. */
   private class SwitchRow(val view: LinearLayout, val switch: Switch) {
     internal var guard = false
     fun setChecked(checked: Boolean) {
@@ -1439,30 +1426,45 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     }
   }
 
-  private fun quickSwitch(title: String, summary: String, checked: Boolean, onChange: (Boolean) -> Unit): SwitchRow {
+  /** A thin divider between quick-panel rows (the approved mockup's lines). */
+  private fun quickDivider(): View = View(this).apply {
+    tag = "divider"
+    setBackgroundColor(Color.rgb(32, 61, 41))
+  }
+
+  /** Adds a row and its divider to a submenu container. */
+  private fun addQuickRow(container: LinearLayout, view: View) {
+    container.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    container.addView(quickDivider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+      leftMargin = dp(4)
+      rightMargin = dp(4)
+    })
+  }
+
+  /**
+   * A compact quick-panel row: one line — the label on the left, the Switch
+   * on the right — no card, no summary. The label is a single ellipsized
+   * line, so it can never run under the switch or be cut in half by another
+   * row while scrolling (the #1081 video bug: the LSFG switch sat on top of
+   * its description, the NIS row was cut mid-line at the top).
+   */
+  private fun quickSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit): SwitchRow {
     val row = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setPadding(dp(12), dp(10), dp(12), dp(10))
-      background = quickCard()
+      setPadding(dp(4), dp(10), dp(4), dp(10))
       isClickable = true
       isFocusable = true
     }
-    val texts = LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL
-      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-    }
-    texts.addView(TextView(this).apply {
+    val label = TextView(this).apply {
       text = title
       setTextColor(Color.WHITE)
       textSize = 14f
       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    })
-    texts.addView(TextView(this).apply {
-      text = summary
-      setTextColor(Color.rgb(170, 190, 170))
-      textSize = 11f
-    })
+      maxLines = 1
+      ellipsize = android.text.TextUtils.TruncateAt.END
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    }
     val holder = SwitchRow(row, Switch(this))
     holder.switch.apply {
       isChecked = checked
@@ -1474,103 +1476,100 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
         intArrayOf(Color.rgb(24, 63, 32), Color.rgb(60, 70, 60)),
       )
+      layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) }
       setOnCheckedChangeListener { _, isChecked -> if (!holder.guard) onChange(isChecked) }
     }
-    row.addView(texts)
+    row.addView(label)
     row.addView(holder.switch)
     row.setOnClickListener { holder.switch.toggle() }
     return holder
   }
 
-  /** A row that cycles its value on tap: title, summary, green value on the right. */
+  /** A row that cycles its value on tap: label left, green pill value right. */
   private class CycleRow(val view: LinearLayout, val valueView: TextView)
 
-  private fun quickCycle(title: String, summary: String, value: String, onClick: () -> Unit): CycleRow {
+  private fun quickCycle(title: String, value: String, onClick: () -> Unit): CycleRow {
     val row = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setPadding(dp(12), dp(10), dp(12), dp(10))
-      background = quickCard()
+      setPadding(dp(4), dp(10), dp(4), dp(10))
       isClickable = true
       isFocusable = true
     }
-    val texts = LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL
-      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-    }
-    texts.addView(TextView(this).apply {
+    val label = TextView(this).apply {
       text = title
       setTextColor(Color.WHITE)
       textSize = 14f
       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    })
-    texts.addView(TextView(this).apply {
-      text = summary
-      setTextColor(Color.rgb(170, 190, 170))
-      textSize = 11f
-    })
+      maxLines = 1
+      ellipsize = android.text.TextUtils.TruncateAt.END
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    }
     val valueView = TextView(this).apply {
       text = value
       setTextColor(Color.rgb(155, 230, 154))
       textSize = 14f
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      gravity = Gravity.END or Gravity.CENTER_VERTICAL
+      gravity = Gravity.CENTER
+      maxLines = 1
+      background = GradientDrawable().apply {
+        setColor(Color.TRANSPARENT)
+        cornerRadius = dp(14).toFloat()
+        setStroke(dp(1), Color.rgb(82, 176, 67))
+      }
+      setPadding(dp(10), dp(4), dp(10), dp(4))
+      layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) }
     }
-    row.addView(texts)
+    row.addView(label)
     row.addView(valueView)
     row.setOnClickListener { onClick() }
     return CycleRow(row, valueView)
   }
 
-  /** A plain action row: title, summary, chevron on the right. */
-  private fun quickAction(title: String, summary: String, destructive: Boolean = false, onClick: () -> Unit): LinearLayout {
+  /** A plain action row: label left, chevron on the right. */
+  private fun quickAction(title: String, destructive: Boolean = false, onClick: () -> Unit): LinearLayout {
     val row = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setPadding(dp(12), dp(10), dp(12), dp(10))
-      background = quickCard()
+      setPadding(dp(4), dp(10), dp(4), dp(10))
       isClickable = true
       isFocusable = true
     }
-    val texts = LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL
-      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-    }
-    texts.addView(TextView(this).apply {
+    val label = TextView(this).apply {
       text = title
       setTextColor(if (destructive) Color.rgb(255, 90, 90) else Color.WHITE)
       textSize = 14f
       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    })
-    texts.addView(TextView(this).apply {
-      text = summary
-      setTextColor(Color.rgb(170, 190, 170))
-      textSize = 11f
-    })
-    row.addView(texts)
+      maxLines = 1
+      ellipsize = android.text.TextUtils.TruncateAt.END
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    }
+    row.addView(label)
     row.addView(TextView(this).apply {
       text = "›"
       setTextColor(Color.rgb(170, 190, 170))
       textSize = 20f
+      layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) }
     })
     row.setOnClickListener { onClick() }
     return row
   }
 
   /**
-   * The dotted slider card (title, value, track, start/end labels), the
-   * View twin of the Compose GraphicsSlider. The seek's dotted track is the
-   * same one showSeriesXSlider draws; this card applies live while dragging
-   * instead of confirming with a button.
+   * The dotted slider row (title + pill value, track, start/end labels), the
+   * View twin of the Compose GraphicsSlider: a thin track with the step
+   * dots and a round green thumb, like the Material 3 slider's. No card.
+   * onDragStart/onDragEnd bracket a drag: while dragging, the caller fades
+   * the rest of the menu out so the effect is visible on the game behind it.
    */
-  private class SliderCard(val view: LinearLayout, val seekView: View) {
+  private class SliderRow(val view: LinearLayout, val seekView: View) {
     fun setEnabled(enabled: Boolean) {
       view.alpha = if (enabled) 1f else 0.45f
       seekView.isEnabled = enabled
     }
   }
 
-  private fun makeSliderCard(
+  private fun makeSliderRow(
     title: String,
     initial: Int,
     max: Int,
@@ -1580,11 +1579,12 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     enabled: Boolean = true,
     onValueChange: (Int) -> Unit = {},
     onCommit: ((Int) -> Unit)? = null,
-  ): SliderCard {
-    val card = LinearLayout(this).apply {
+    onDragStart: () -> Unit = {},
+    onDragEnd: () -> Unit = {},
+  ): SliderRow {
+    val row = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
-      setPadding(dp(14), dp(8), dp(14), dp(8))
-      background = quickCard()
+      setPadding(dp(4), dp(6), dp(4), dp(6))
     }
     val header = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
@@ -1595,6 +1595,8 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       setTextColor(Color.rgb(184, 232, 184))
       textSize = 14f
       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      maxLines = 1
+      ellipsize = android.text.TextUtils.TruncateAt.END
       layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
     }
     val value = TextView(this).apply {
@@ -1602,13 +1604,22 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       setTextColor(Color.rgb(155, 230, 154))
       textSize = 14f
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      gravity = Gravity.END or Gravity.CENTER_VERTICAL
+      gravity = Gravity.CENTER
+      maxLines = 1
+      background = GradientDrawable().apply {
+        setColor(Color.TRANSPARENT)
+        cornerRadius = dp(14).toFloat()
+        setStroke(dp(1), Color.rgb(82, 176, 67))
+      }
+      setPadding(dp(10), dp(4), dp(10), dp(4))
+      layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) }
     }
     header.addView(titleView)
     header.addView(value)
-    card.addView(header)
+    row.addView(header)
 
     var selected = initial.coerceIn(0, max.coerceAtLeast(1))
+    var dragging = false
     val seek = object : View(this) {
       private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
       private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1618,15 +1629,15 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       init {
         contentDescription = title
         isFocusable = true
-        minimumHeight = dp(48)
+        minimumHeight = dp(40)
       }
 
       override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val left = paddingLeft + dp(8).toFloat()
-        val right = width - paddingRight - dp(8).toFloat()
+        val left = paddingLeft + dp(10).toFloat()
+        val right = width - paddingRight - dp(10).toFloat()
         val centerY = height / 2f
-        val radius = dp(4).toFloat()
+        val radius = dp(2).toFloat()
         val fraction = selected.toFloat() / max.coerceAtLeast(1)
         val thumbX = left + (right - left) * fraction
 
@@ -1644,33 +1655,42 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         }
 
         thumbPaint.color = Color.rgb(57, 255, 20)
-        val thumbWidth = dp(4).toFloat()
-        val thumbHeight = dp(26).toFloat()
-        canvas.drawRoundRect(
-          thumbX - thumbWidth / 2f, centerY - thumbHeight / 2f,
-          thumbX + thumbWidth / 2f, centerY + thumbHeight / 2f,
-          dp(2).toFloat(), dp(2).toFloat(), thumbPaint
-        )
+        canvas.drawCircle(thumbX, centerY, dp(9).toFloat(), thumbPaint)
+      }
+
+      private fun updateFromTouch(event: MotionEvent) {
+        val left = paddingLeft + dp(10).toFloat()
+        val right = width - paddingRight - dp(10).toFloat()
+        val fraction = ((event.x - left) / (right - left).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        selected = (fraction * max.coerceAtLeast(1)).toInt()
+        value.text = valueLabel(selected)
+        invalidate()
+        onValueChange(selected)
       }
 
       override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isEnabled) return true
         when (event.actionMasked) {
-          MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
-            val left = paddingLeft + dp(8).toFloat()
-            val right = width - paddingRight - dp(8).toFloat()
-            val fraction = ((event.x - left) / (right - left).coerceAtLeast(1f)).coerceIn(0f, 1f)
-            selected = (fraction * max.coerceAtLeast(1)).toInt()
-            value.text = valueLabel(selected)
-            invalidate()
-            onValueChange(selected)
-            if (event.actionMasked == MotionEvent.ACTION_UP) {
-              performClick()
-              onCommit?.invoke(selected)
-            }
+          MotionEvent.ACTION_DOWN -> {
+            if (!dragging) { dragging = true; onDragStart() }
+            updateFromTouch(event)
             return true
           }
-          MotionEvent.ACTION_CANCEL -> return true
+          MotionEvent.ACTION_MOVE -> {
+            updateFromTouch(event)
+            return true
+          }
+          MotionEvent.ACTION_UP -> {
+            updateFromTouch(event)
+            performClick()
+            onCommit?.invoke(selected)
+            if (dragging) { dragging = false; onDragEnd() }
+            return true
+          }
+          MotionEvent.ACTION_CANCEL -> {
+            if (dragging) { dragging = false; onDragEnd() }
+            return true
+          }
         }
         return true
       }
@@ -1680,8 +1700,8 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         return true
       }
     }
-    seek.setPadding(dp(8), 0, dp(8), 0)
-    card.addView(seek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+    seek.setPadding(dp(10), 0, dp(10), 0)
+    row.addView(seek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)))
 
     val labels = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
@@ -1699,19 +1719,134 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       textSize = 11f
       gravity = Gravity.END
     })
-    card.addView(labels)
+    row.addView(labels)
 
-    val sliderCard = SliderCard(card, seek)
-    if (!enabled) sliderCard.setEnabled(false)
-    return sliderCard
+    val sliderRow = SliderRow(row, seek)
+    if (!enabled) sliderRow.setEnabled(false)
+    return sliderRow
   }
 
   /**
-   * The quick menu as ONE narrow scrollable panel on the right (~40% of the
-   * width): every option in order — image, LSFG, on-screen info, controls,
-   * states, mods, cheats, exit. The game stays visible behind it (no dim);
-   * a row that opens another dialog dismisses this panel after the action,
-   * as the old menu's tiles did.
+   * The glowing green X sphere from the HakuX identity, as an Android View
+   * (the quick menu is Views, not Compose): the same silver ball with a
+   * green X the Compose XboxSphere draws, so no raster asset is needed.
+   */
+  private class XboxSphereView(context: Context) : View(context) {
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ballPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(46, 125, 50)
+      style = Paint.Style.STROKE
+    }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.argb(140, 255, 255, 255)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+      super.onDraw(canvas)
+      val size = minOf(width, height).toFloat()
+      if (size <= 0f) return
+      val radius = size / 2f
+      val cx = width / 2f
+      val cy = height / 2f
+      // Green outer glow.
+      glowPaint.shader = RadialGradient(cx, cy, radius * 1.15f,
+        intArrayOf(Color.argb(128, 82, 176, 67), Color.TRANSPARENT),
+        floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+      canvas.drawCircle(cx, cy, radius * 1.15f, glowPaint)
+      // Silver ball.
+      ballPaint.shader = RadialGradient(cx - radius * 0.35f, cy - radius * 0.4f, radius * 1.25f,
+        intArrayOf(Color.rgb(244, 246, 244), Color.rgb(201, 210, 201), Color.rgb(138, 150, 138), Color.rgb(90, 102, 90)),
+        floatArrayOf(0f, 0.45f, 0.8f, 1f), Shader.TileMode.CLAMP)
+      canvas.drawCircle(cx, cy, radius * 0.92f, ballPaint)
+      // Green X: two rounded bars rotated ±45°.
+      barPaint.shader = LinearGradient(cx - radius * 0.64f, cy - radius * 0.64f, cx + radius * 0.64f, cy + radius * 0.64f,
+        intArrayOf(Color.rgb(126, 217, 87), Color.rgb(46, 125, 50), Color.rgb(27, 94, 32)),
+        floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+      val barWidth = radius * 0.34f
+      val barLength = radius * 1.28f
+      val barRect = RectF(cx - barWidth / 2f, cy - barLength / 2f, cx + barWidth / 2f, cy + barLength / 2f)
+      canvas.save()
+      canvas.rotate(45f, cx, cy)
+      canvas.drawRoundRect(barRect, barWidth / 2f, barWidth / 2f, barPaint)
+      canvas.restore()
+      canvas.save()
+      canvas.rotate(-45f, cx, cy)
+      canvas.drawRoundRect(barRect, barWidth / 2f, barWidth / 2f, barPaint)
+      canvas.restore()
+      // Thin rim + highlight dot.
+      rimPaint.strokeWidth = radius * 0.05f
+      canvas.drawCircle(cx, cy, radius * 0.92f, rimPaint)
+      canvas.drawCircle(cx - radius * 0.42f, cy - radius * 0.48f, radius * 0.18f, highlightPaint)
+    }
+  }
+
+  /** One entry of the quick menu's left list: icon, title, description. */
+  private fun quickMenuItem(
+    icon: String,
+    title: String,
+    description: String,
+    selected: Boolean,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+  ): LinearLayout {
+    val row = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      setPadding(dp(10), dp(9), dp(10), dp(9))
+      background = if (selected) GradientDrawable().apply {
+        setColor(Color.rgb(18, 39, 26))
+        cornerRadius = dp(12).toFloat()
+        setStroke(dp(1), Color.rgb(82, 176, 67))
+      } else null
+      isClickable = true
+      isFocusable = true
+    }
+    row.addView(TextView(this).apply {
+      text = icon
+      setTextColor(if (destructive) Color.rgb(255, 90, 90) else Color.rgb(155, 230, 154))
+      textSize = if (icon.length == 1) 16f else 11f
+      typeface = Typeface.create("sans-serif-medium", if (icon.length == 1) Typeface.NORMAL else Typeface.BOLD)
+      gravity = Gravity.CENTER
+      layoutParams = LinearLayout.LayoutParams(dp(34), ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+    })
+    val texts = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    }
+    texts.addView(TextView(this).apply {
+      text = title
+      setTextColor(if (destructive) Color.rgb(255, 90, 90) else if (selected) Color.rgb(155, 230, 154) else Color.WHITE)
+      textSize = 14f
+      typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+      maxLines = 1
+      ellipsize = android.text.TextUtils.TruncateAt.END
+    })
+    texts.addView(TextView(this).apply {
+      text = description
+      setTextColor(Color.rgb(170, 190, 170))
+      textSize = 11f
+      maxLines = 1
+      ellipsize = android.text.TextUtils.TruncateAt.END
+    })
+    row.addView(texts)
+    row.setOnClickListener { onClick() }
+    return row
+  }
+
+  /**
+   * The quick menu as TWO panels side by side, like the approved reference:
+   * the left panel lists every option (title + description, the selected one
+   * with a green border); the right panel shows the selected item's submenu.
+   * Both panels are translucent (the game shows faintly through the dark
+   * background) with a thin green border and rounded corners, and the game
+   * stays visible behind them (no dim). While a slider is dragged, both
+   * panels fade to fully transparent except the slider's own row, so the
+   * effect is visible on the game in real time; on release the menu fades
+   * back to its translucency. Rows are compact single lines with thin
+   * dividers (no cards), so nothing is cut in half or overlaps while
+   * scrolling (#1081 video).
    */
   private fun showQuickPanel() {
     val prefs = AppPrefs(this)
@@ -1726,46 +1861,116 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       nativeSetNis(prefs.nis, prefs.nisSharpness)
     }
 
-    val root = LinearLayout(this).apply {
+    // --- the two panels ---
+    // Translucent like the reference image: the dark background lets the
+    // game show faintly through (alpha 215/255), it is neither opaque nor
+    // fully transparent. While a slider is dragged they fade to fully
+    // transparent instead (see setMenuDimmed).
+    val panelBgAlpha = 215
+    fun panelBackground() = GradientDrawable().apply {
+      setColor(Color.argb(panelBgAlpha, 15, 18, 16))
+      cornerRadius = dp(18).toFloat()
+      setStroke(dp(1), Color.rgb(48, 112, 58))
+    }
+    val leftPanel = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
-      background = GradientDrawable().apply {
-        setColor(Color.rgb(15, 18, 16))
-        cornerRadius = dp(18).toFloat()
-        setStroke(dp(1), Color.rgb(48, 112, 58))
-      }
+      background = panelBackground()
       setPadding(dp(14), dp(12), dp(14), dp(12))
     }
-    val header = LinearLayout(this).apply {
+    val rightPanelBg = panelBackground()
+    val rightPanel = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      background = rightPanelBg
+      setPadding(dp(14), dp(12), dp(14), dp(12))
+    }
+    val root = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
     }
-    header.addView(TextView(this).apply {
-      text = "HAKUX FSR  •  MENU RÁPIDO"
-      setTextColor(Color.rgb(183, 255, 176))
+    root.addView(leftPanel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.42f))
+    root.addView(View(this), LinearLayout.LayoutParams(dp(12), ViewGroup.LayoutParams.MATCH_PARENT))
+    root.addView(rightPanel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.58f))
+
+    // Left panel header: the X sphere + "HakuX FSR • Menu rápido".
+    val leftHeader = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    leftHeader.addView(XboxSphereView(this).apply {
+      layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { rightMargin = dp(10) }
+    })
+    leftHeader.addView(TextView(this).apply {
+      text = "HakuX FSR • Menu rápido"
+      setTextColor(Color.WHITE)
       textSize = 16f
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      maxLines = 1
+      ellipsize = android.text.TextUtils.TruncateAt.END
       layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
     })
-    header.addView(TextView(this).apply {
-      text = "✕"
-      setTextColor(Color.WHITE)
-      textSize = 18f
-      setPadding(dp(8), dp(4), dp(8), dp(4))
-      isClickable = true
-      isFocusable = true
-      setOnClickListener { dismissPanel() }
-    })
-    root.addView(header)
+    leftPanel.addView(leftHeader)
     // Blue glow line under the header (the reference menu's blue edge).
-    root.addView(View(this).apply {
+    leftPanel.addView(View(this).apply {
       setBackgroundColor(Color.rgb(61, 123, 255))
       alpha = 0.8f
     }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply {
       topMargin = dp(8)
-      bottomMargin = dp(4)
+      bottomMargin = dp(8)
     })
+    val leftScroll = ScrollView(this).apply {
+      overScrollMode = View.OVER_SCROLL_NEVER
+      isVerticalScrollBarEnabled = false
+    }
+    val leftItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    leftScroll.addView(leftItems)
+    leftPanel.addView(leftScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-    val scroll = ScrollView(this).apply {
+    // Right panel header: submenu icon + title + the X that closes the menu.
+    val rightHeader = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    val rightIcon = TextView(this).apply {
+      setTextColor(Color.rgb(155, 230, 154))
+      textSize = 18f
+      gravity = Gravity.CENTER
+      layoutParams = LinearLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+    }
+    val rightTitle = TextView(this).apply {
+      setTextColor(Color.WHITE)
+      textSize = 16f
+      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      maxLines = 1
+      ellipsize = android.text.TextUtils.TruncateAt.END
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    }
+    val rightClose = TextView(this).apply {
+      text = "✕"
+      setTextColor(Color.WHITE)
+      textSize = 16f
+      gravity = Gravity.CENTER
+      background = GradientDrawable().apply {
+        setColor(Color.TRANSPARENT)
+        cornerRadius = dp(16).toFloat()
+        setStroke(dp(1), Color.rgb(120, 130, 120))
+      }
+      setPadding(dp(8), dp(4), dp(8), dp(4))
+      isClickable = true
+      isFocusable = true
+      setOnClickListener { dismissPanel() }
+    }
+    rightHeader.addView(rightIcon)
+    rightHeader.addView(rightTitle)
+    rightHeader.addView(rightClose)
+    rightPanel.addView(rightHeader)
+    rightPanel.addView(View(this).apply {
+      setBackgroundColor(Color.rgb(61, 123, 255))
+      alpha = 0.8f
+    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply {
+      topMargin = dp(8)
+      bottomMargin = dp(8)
+    })
+    val rightScroll = ScrollView(this).apply {
       overScrollMode = View.OVER_SCROLL_NEVER
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         verticalScrollbarThumbDrawable = GradientDrawable().apply {
@@ -1774,276 +1979,364 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         }
       }
     }
-    val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    scroll.addView(content)
-    root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    val rightContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    rightScroll.addView(rightContent)
+    rightPanel.addView(rightScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-    fun addRow(view: View) {
-      content.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+    // Right panel footer (graphics submenu only): reset / apply.
+    val rightFooter = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
     }
-    fun addSection(text: String) {
-      content.addView(quickSection(text), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-    }
-    fun addHint(text: String) {
-      content.addView(TextView(this).apply {
-        this.text = text
-        setTextColor(Color.rgb(170, 190, 170))
-        textSize = 11f
-        setPadding(dp(4), 0, dp(4), dp(2))
-      }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
-    }
-
-    // --- Imagem e gráficos ---
-    addSection("IMAGEM E GRÁFICOS")
-    addRow(makeSliderCard(
-      title = "Escala de resolução",
-      initial = prefs.renderScaleHalfSteps - 1,
-      max = 15,
-      valueLabel = { progress ->
-        val halfSteps = progress + 1
-        String.format(java.util.Locale.getDefault(), "%.1fx · %d×%d", halfSteps / 2f, 320 * halfSteps, 240 * halfSteps)
-      },
-      startLabel = "0,5x",
-      endLabel = "8,0x",
-      onValueChange = { prefs.renderScaleHalfSteps = it + 1 },
-    ).view)
-    addHint("Aplicado ao reiniciar o jogo")
-    lateinit var upscaleRow: CycleRow
-    upscaleRow = quickCycle(
-      "Filtro de imagem",
-      "Bilinear, SGSR1 ou FidelityFX FSR 1.0 · aplicado na hora",
-      modeNames[modes.indexOf(prefs.upscaleFilter).coerceAtLeast(0)],
-    ) {
-      val next = (modes.indexOf(prefs.upscaleFilter).coerceAtLeast(0) + 1) % modes.size
-      prefs.upscaleFilter = modes[next]
-      refreshGraphics()
-      upscaleRow.valueView.text = modeNames[next]
-    }
-    addRow(upscaleRow.view)
-    lateinit var anisoCard: SliderCard
-    val anisoLevels = listOf(1, 2, 4, 8, 16)
-    addRow(quickSwitch(
-      "Filtro anisotrópico",
-      "Ativado · aplicado ao iniciar o jogo",
-      prefs.anisotropyEnabled,
-    ) { on ->
-      prefs.anisotropyEnabled = on
-      anisoCard.setEnabled(on)
-    }.view)
-    anisoCard = makeSliderCard(
-      title = "Nível anisotrópico",
-      initial = anisoLevels.indexOf(prefs.anisotropyLevel).coerceAtLeast(0),
-      max = anisoLevels.lastIndex,
-      valueLabel = { "${anisoLevels[it.coerceIn(0, anisoLevels.lastIndex)]}x" },
-      startLabel = "1x",
-      endLabel = "16x",
-      enabled = prefs.anisotropyEnabled,
-      onValueChange = { prefs.anisotropyLevel = anisoLevels[it.coerceIn(0, anisoLevels.lastIndex)] },
-    )
-    addRow(anisoCard.view)
-    lateinit var casCard: SliderCard
-    addRow(quickSwitch(
-      "CAS",
-      "Contraste Adaptativo · aplicado na hora",
-      prefs.cas,
-    ) { on ->
-      prefs.cas = on
-      refreshGraphics()
-      casCard.setEnabled(on)
-    }.view)
-    casCard = makeSliderCard(
-      title = "Intensidade CAS",
-      initial = (prefs.casSharpness * 10f).toInt().coerceIn(0, 20),
-      max = 20,
-      valueLabel = { "%.1f".format(java.util.Locale.US, it / 10f) },
-      startLabel = "0,0",
-      endLabel = "2,0",
-      enabled = prefs.cas,
-      onValueChange = {
-        prefs.casSharpness = it / 10f
-        refreshGraphics()
-      },
-    )
-    addRow(casCard.view)
-    lateinit var nisCard: SliderCard
-    addRow(quickSwitch(
-      "NIS",
-      "NVIDIA Image Scaling · aplicado na hora",
-      prefs.nis,
-    ) { on ->
-      prefs.nis = on
-      refreshGraphics()
-      nisCard.setEnabled(on)
-    }.view)
-    nisCard = makeSliderCard(
-      title = "Nitidez NIS",
-      initial = (prefs.nisSharpness * 100f).toInt().coerceIn(0, 100),
-      max = 100,
-      valueLabel = { "$it%" },
-      startLabel = "0%",
-      endLabel = "100%",
-      enabled = prefs.nis,
-      onValueChange = {
-        prefs.nisSharpness = it / 100f
-        refreshGraphics()
-      },
-    )
-    addRow(nisCard.view)
-
-    // --- LSFG ---
-    addSection("LSFG • GERAÇÃO DE QUADROS")
-    addRow(quickSwitch(
-      "Geração de quadros LSFG",
-      "Lossless Scaling · aplicado ao iniciar o jogo",
-      prefs.lsfgEnabled,
-    ) { prefs.lsfgEnabled = it }.view)
-    lateinit var lsfgMultiplierRow: CycleRow
-    lsfgMultiplierRow = quickCycle(
-      "Multiplicador de quadros",
-      "Gera quadros intermediários · aplicado ao iniciar o jogo",
-      "${prefs.lsfgMultiplier}×",
-    ) {
-      val next = if (prefs.lsfgMultiplier >= 4) 2 else prefs.lsfgMultiplier + 1
-      prefs.lsfgMultiplier = next
-      lsfgMultiplierRow.valueView.text = "${next}×"
-    }
-    addRow(lsfgMultiplierRow.view)
-    lateinit var lsfgModeRow: CycleRow
-    lsfgModeRow = quickCycle(
-      "Modo de desempenho",
-      "Qualidade ou Desempenho · aplicado ao iniciar o jogo",
-      if (prefs.lsfgPerformanceMode) "Desempenho" else "Qualidade",
-    ) {
-      prefs.lsfgPerformanceMode = !prefs.lsfgPerformanceMode
-      lsfgModeRow.valueView.text = if (prefs.lsfgPerformanceMode) "Desempenho" else "Qualidade"
-    }
-    addRow(lsfgModeRow.view)
-    val flowValues = listOf(25, 50, 75, 100)
-    addRow(makeSliderCard(
-      title = "Flow Scale",
-      initial = flowValues.indexOf(prefs.lsfgFlowScalePercent).coerceAtLeast(0),
-      max = flowValues.lastIndex,
-      valueLabel = { "${flowValues[it.coerceIn(0, flowValues.lastIndex)]}%" },
-      startLabel = "25%",
-      endLabel = "100%",
-      onValueChange = { prefs.lsfgFlowScalePercent = flowValues[it.coerceIn(0, flowValues.lastIndex)] },
-    ).view)
-
-    // --- Informações na tela ---
-    addSection("INFORMAÇÕES NA TELA")
-    val overlayPrefs = getSharedPreferences(AppPrefs.NAME, Context.MODE_PRIVATE)
-    data class OverlayChoice(val title: String, val description: String, val key: String, val default: Boolean)
-    val overlayChoices = listOf(
-      OverlayChoice("FPS e tempo de quadro", "Taxa de quadros, média e duração do último quadro", "show_fps", true),
-      OverlayChoice("Uso de RAM", "Memória usada e memória total do aparelho", "overlay_show_ram", false),
-      OverlayChoice("FSR", "Modo FidelityFX e resolução de saída", "overlay_show_fsr", true),
-      OverlayChoice("NIS", "Estado do NIS e dimensões de entrada/saída", "overlay_show_nis", true),
-      OverlayChoice("CAS", "Estado do CAS/RCAS e intensidade de nitidez", "overlay_show_cas", true),
-      OverlayChoice("GPU e diagnóstico", "Disponibilidade da GPU e motivo de não execução", "overlay_show_gpu", true),
-      OverlayChoice("Overlay do LSFG", "Mostrar ou ocultar o indicador de geração de quadros no canto superior direito", "overlay_show_lsfg", true),
-    )
-    val overlayRows = mutableListOf<SwitchRow>()
-    var hitchesRow: SwitchRow? = null
-    addRow(quickAction("Ativar todas", "Exibir todos os indicadores") {
-      overlayChoices.forEach { overlayPrefs.edit().putBoolean(it.key, true).apply() }
-      if (BuildConfig.DEBUG) overlayPrefs.edit().putBoolean(PREF_SHOW_HITCHES, true).apply()
-      overlayRows.forEach { it.setChecked(true) }
-      hitchesRow?.setChecked(true)
-      reloadOverlayPreferences()
-    })
-    addRow(quickAction("Desativar todas", "Ocultar todos os indicadores") {
-      overlayChoices.forEach { overlayPrefs.edit().putBoolean(it.key, false).apply() }
-      if (BuildConfig.DEBUG) overlayPrefs.edit().putBoolean(PREF_SHOW_HITCHES, false).apply()
-      overlayRows.forEach { it.setChecked(false) }
-      hitchesRow?.setChecked(false)
-      reloadOverlayPreferences()
-    })
-    for (choice in overlayChoices) {
-      val row = quickSwitch(choice.title, choice.description, overlayPrefs.getBoolean(choice.key, choice.default)) { on ->
-        overlayPrefs.edit().putBoolean(choice.key, on).apply()
-        reloadOverlayPreferences()
+    val resetButton = Button(this).apply {
+      text = "↺ Redefinir padrões"
+      isAllCaps = false
+      setTextColor(Color.rgb(155, 230, 154))
+      textSize = 14f
+      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      background = GradientDrawable().apply {
+        setColor(Color.TRANSPARENT)
+        cornerRadius = dp(12).toFloat()
+        setStroke(dp(1), Color.rgb(82, 176, 67))
       }
-      overlayRows += row
-      addRow(row.view)
     }
-    if (BuildConfig.DEBUG) {
-      hitchesRow = quickSwitch(
-        "Monitor de travamentos",
-        "Diagnóstico de stutters e bloqueios",
-        overlayPrefs.getBoolean(PREF_SHOW_HITCHES, true),
-      ) { on ->
-        overlayPrefs.edit().putBoolean(PREF_SHOW_HITCHES, on).apply()
-        reloadOverlayPreferences()
-      }
-      addRow(hitchesRow.view)
-    }
-
-    // --- Controles ---
-    addSection("CONTROLES")
-    addRow(quickAction(getString(R.string.overlay_menu_edit), "Editar a posição e o tamanho dos controles") {
-      editControls()
-      dismissPanel()
-    })
-    val shown = controlsShown ?: !hasGamepad()
-    addRow(quickSwitch("Controles na tela", "Mostrar ou ocultar os controles na tela", shown) { on ->
-      controlsShown = on
-      updateControllerVisibility()
-    }.view)
-    addRow(quickAction(getString(R.string.overlay_menu_controllers), "Configurar jogadores e controles conectados") {
-      showPlayers()
-      dismissPanel()
-    })
-
-    // --- Estado e jogo ---
-    addSection("ESTADO E JOGO")
-    if (nativeStatesAvailable()) {
-      addRow(quickAction(getString(R.string.overlay_menu_save_state), "Salvar o progresso em um dos slots") {
-        saveStates.showSlots(save = true)
-        dismissPanel()
-      })
-      addRow(quickAction(getString(R.string.overlay_menu_load_state), "Carregar ou excluir um estado salvo") {
-        saveStates.showSlots(save = false)
-        dismissPanel()
-      })
-    }
-    if (discUri != null && !gameKey().startsWith("path:")) {
-      addRow(quickAction("Baixar mods e patches", "Buscar conteúdo compatível para este jogo") {
-        downloadModsForCurrentGame()
-        dismissPanel()
-      })
-    }
-    if (runCheats.isNotEmpty()) {
-      addRow(quickAction(getString(R.string.overlay_menu_cheats), "Ativar ou desativar trapaças do jogo") {
-        showCheats()
-        dismissPanel()
-      })
-    }
-    val exit = if (launchedExternally) R.string.overlay_menu_exit_frontend else R.string.overlay_menu_exit
-    addRow(quickAction(getString(exit), "Fechar o jogo", destructive = true) {
-      exitGame()
-      dismissPanel()
-    })
-
-    val resume = Button(this).apply {
-      text = "RETOMAR JOGO"
+    val applyButton = Button(this).apply {
+      text = "✓ Aplicar"
+      isAllCaps = false
       setTextColor(Color.WHITE)
-      textSize = 15f
+      textSize = 14f
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
       background = GradientDrawable().apply {
         setColor(Color.rgb(82, 176, 67))
         cornerRadius = dp(12).toFloat()
       }
-      setOnClickListener { dismissPanel() }
     }
-    root.addView(resume, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(6) })
+    rightFooter.addView(resetButton, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(8) })
+    rightFooter.addView(applyButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+    rightPanel.addView(rightFooter, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+    // --- fading the menu out while a slider is dragged ---
+    // Everything fades except the slider row being dragged, so the effect
+    // (NIS/CAS apply live) is visible on the game behind it in real time.
+    // On release the menu fades back in with a short smooth transition.
+    var dragDimmed = false
+    var bgAnimator: ValueAnimator? = null
+    fun setMenuDimmed(dimmed: Boolean, activeRow: View?) {
+      if (dimmed == dragDimmed) return
+      dragDimmed = dimmed
+      if (dialog?.isShowing != true) return
+      val target = if (dimmed) 0f else 1f
+      val duration = 180L
+      leftPanel.animate().alpha(target).setDuration(duration).start()
+      bgAnimator?.cancel()
+      bgAnimator = ValueAnimator.ofInt(if (dimmed) panelBgAlpha else 0, if (dimmed) 0 else panelBgAlpha).apply {
+        this.duration = duration
+        addUpdateListener { rightPanelBg.alpha = it.animatedValue as Int }
+        start()
+      }
+      rightHeader.animate().alpha(target).setDuration(duration).start()
+      rightFooter.animate().alpha(target).setDuration(duration).start()
+      rightScroll.isVerticalScrollBarEnabled = !dimmed
+      for (i in 0 until rightContent.childCount) {
+        val child = rightContent.getChildAt(i)
+        val keep = child === activeRow ||
+          (child.tag == "divider" && i > 0 && rightContent.getChildAt(i - 1) === activeRow)
+        child.animate().alpha(if (keep) 1f else target).setDuration(duration).start()
+      }
+    }
+
+    // --- submenus (right panel) ---
+    fun graphicsRows(container: LinearLayout) {
+      lateinit var scaleRow: SliderRow
+      scaleRow = makeSliderRow(
+        title = "Escala de resolução",
+        initial = prefs.renderScaleHalfSteps - 1,
+        max = 15,
+        valueLabel = { progress ->
+          String.format(java.util.Locale.getDefault(), "%.1fx", (progress + 1) / 2f)
+        },
+        startLabel = "0,5x",
+        endLabel = "8,0x",
+        onValueChange = { prefs.renderScaleHalfSteps = it + 1 },
+        onDragStart = { setMenuDimmed(true, scaleRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, scaleRow.view)
+      lateinit var upscaleRow: CycleRow
+      upscaleRow = quickCycle(
+        "Filtro de imagem",
+        modeNames[modes.indexOf(prefs.upscaleFilter).coerceAtLeast(0)],
+      ) {
+        val next = (modes.indexOf(prefs.upscaleFilter).coerceAtLeast(0) + 1) % modes.size
+        prefs.upscaleFilter = modes[next]
+        refreshGraphics()
+        upscaleRow.valueView.text = modeNames[next]
+      }
+      addQuickRow(container, upscaleRow.view)
+      lateinit var nisRow: SliderRow
+      addQuickRow(container, quickSwitch(
+        "NIS",
+        prefs.nis,
+      ) { on ->
+        prefs.nis = on
+        refreshGraphics()
+        nisRow.setEnabled(on)
+      }.view)
+      nisRow = makeSliderRow(
+        title = "Nitidez NIS",
+        initial = (prefs.nisSharpness * 100f).toInt().coerceIn(0, 100),
+        max = 100,
+        valueLabel = { "$it%" },
+        startLabel = "0%",
+        endLabel = "100%",
+        enabled = prefs.nis,
+        onValueChange = {
+          prefs.nisSharpness = it / 100f
+          refreshGraphics()
+        },
+        onDragStart = { setMenuDimmed(true, nisRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, nisRow.view)
+      lateinit var casRow: SliderRow
+      addQuickRow(container, quickSwitch(
+        "CAS",
+        prefs.cas,
+      ) { on ->
+        prefs.cas = on
+        refreshGraphics()
+        casRow.setEnabled(on)
+      }.view)
+      casRow = makeSliderRow(
+        title = "Intensidade CAS",
+        initial = (prefs.casSharpness * 10f).toInt().coerceIn(0, 20),
+        max = 20,
+        valueLabel = { "%.1f".format(java.util.Locale.US, it / 10f) },
+        startLabel = "0,0",
+        endLabel = "2,0",
+        enabled = prefs.cas,
+        onValueChange = {
+          prefs.casSharpness = it / 10f
+          refreshGraphics()
+        },
+        onDragStart = { setMenuDimmed(true, casRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, casRow.view)
+      lateinit var anisoRow: SliderRow
+      val anisoLevels = listOf(1, 2, 4, 8, 16)
+      addQuickRow(container, quickSwitch(
+        "Filtro anisotrópico",
+        prefs.anisotropyEnabled,
+      ) { on ->
+        prefs.anisotropyEnabled = on
+        anisoRow.setEnabled(on)
+      }.view)
+      anisoRow = makeSliderRow(
+        title = "Nível anisotrópico",
+        initial = anisoLevels.indexOf(prefs.anisotropyLevel).coerceAtLeast(0),
+        max = anisoLevels.lastIndex,
+        valueLabel = { "${anisoLevels[it.coerceIn(0, anisoLevels.lastIndex)]}x" },
+        startLabel = "1x",
+        endLabel = "16x",
+        enabled = prefs.anisotropyEnabled,
+        // Anisotropy has no live native setter: it is a launch argument
+        // (aniso=/aniso_level=), so it still applies on the next game start.
+        onValueChange = { prefs.anisotropyLevel = anisoLevels[it.coerceIn(0, anisoLevels.lastIndex)] },
+        onDragStart = { setMenuDimmed(true, anisoRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, anisoRow.view)
+    }
+
+    fun lsfgRows(container: LinearLayout) {
+      addQuickRow(container, quickSwitch(
+        "Geração de quadros LSFG",
+        prefs.lsfgEnabled,
+      ) { prefs.lsfgEnabled = it }.view)
+      lateinit var lsfgMultiplierRow: CycleRow
+      lsfgMultiplierRow = quickCycle(
+        "Multiplicador de quadros",
+        "${prefs.lsfgMultiplier}×",
+      ) {
+        val next = if (prefs.lsfgMultiplier >= 4) 2 else prefs.lsfgMultiplier + 1
+        prefs.lsfgMultiplier = next
+        lsfgMultiplierRow.valueView.text = "${next}×"
+      }
+      addQuickRow(container, lsfgMultiplierRow.view)
+      lateinit var lsfgModeRow: CycleRow
+      lsfgModeRow = quickCycle(
+        "Modo de desempenho",
+        if (prefs.lsfgPerformanceMode) "Desempenho" else "Qualidade",
+      ) {
+        prefs.lsfgPerformanceMode = !prefs.lsfgPerformanceMode
+        lsfgModeRow.valueView.text = if (prefs.lsfgPerformanceMode) "Desempenho" else "Qualidade"
+      }
+      addQuickRow(container, lsfgModeRow.view)
+      val flowValues = listOf(25, 50, 75, 100)
+      lateinit var flowRow: SliderRow
+      flowRow = makeSliderRow(
+        title = "Flow Scale",
+        initial = flowValues.indexOf(prefs.lsfgFlowScalePercent).coerceAtLeast(0),
+        max = flowValues.lastIndex,
+        valueLabel = { "${flowValues[it.coerceIn(0, flowValues.lastIndex)]}%" },
+        startLabel = "25%",
+        endLabel = "100%",
+        onValueChange = { prefs.lsfgFlowScalePercent = flowValues[it.coerceIn(0, flowValues.lastIndex)] },
+        onDragStart = { setMenuDimmed(true, flowRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, flowRow.view)
+    }
+
+    fun overlayRows(container: LinearLayout) {
+      val overlayPrefs = getSharedPreferences(AppPrefs.NAME, Context.MODE_PRIVATE)
+      data class OverlayChoice(val title: String, val key: String, val default: Boolean)
+      val overlayChoices = listOf(
+        OverlayChoice("FPS e tempo de quadro", "show_fps", true),
+        OverlayChoice("Uso de RAM", "overlay_show_ram", false),
+        OverlayChoice("FSR", "overlay_show_fsr", true),
+        OverlayChoice("NIS", "overlay_show_nis", true),
+        OverlayChoice("CAS", "overlay_show_cas", true),
+        OverlayChoice("GPU e diagnóstico", "overlay_show_gpu", true),
+        OverlayChoice("Overlay do LSFG", "overlay_show_lsfg", true),
+      )
+      val overlayRows = mutableListOf<SwitchRow>()
+      var hitchesRow: SwitchRow? = null
+      addQuickRow(container, quickAction("Ativar todas") {
+        overlayChoices.forEach { overlayPrefs.edit().putBoolean(it.key, true).apply() }
+        if (BuildConfig.DEBUG) overlayPrefs.edit().putBoolean(PREF_SHOW_HITCHES, true).apply()
+        overlayRows.forEach { it.setChecked(true) }
+        hitchesRow?.setChecked(true)
+        reloadOverlayPreferences()
+      })
+      addQuickRow(container, quickAction("Desativar todas") {
+        overlayChoices.forEach { overlayPrefs.edit().putBoolean(it.key, false).apply() }
+        if (BuildConfig.DEBUG) overlayPrefs.edit().putBoolean(PREF_SHOW_HITCHES, false).apply()
+        overlayRows.forEach { it.setChecked(false) }
+        hitchesRow?.setChecked(false)
+        reloadOverlayPreferences()
+      })
+      for (choice in overlayChoices) {
+        val row = quickSwitch(choice.title, overlayPrefs.getBoolean(choice.key, choice.default)) { on ->
+          overlayPrefs.edit().putBoolean(choice.key, on).apply()
+          reloadOverlayPreferences()
+        }
+        overlayRows += row
+        addQuickRow(container, row.view)
+      }
+      if (BuildConfig.DEBUG) {
+        hitchesRow = quickSwitch(
+          "Monitor de travamentos",
+          overlayPrefs.getBoolean(PREF_SHOW_HITCHES, true),
+        ) { on ->
+          overlayPrefs.edit().putBoolean(PREF_SHOW_HITCHES, on).apply()
+          reloadOverlayPreferences()
+        }
+        addQuickRow(container, hitchesRow.view)
+      }
+    }
+
+    // --- the left menu ---
+    data class MenuEntry(val id: String, val icon: String, val title: String, val description: String, val destructive: Boolean = false)
+    fun buildEntries(): List<MenuEntry> {
+      val shown = controlsShown ?: !hasGamepad()
+      return buildList {
+        add(MenuEntry("edit", "✎", getString(R.string.overlay_menu_edit), "Posição e tamanho dos controles"))
+        add(MenuEntry("showControls", "◇", "Mostrar controles", if (shown) "Ocultar os controles na tela" else "Mostrar os controles na tela"))
+        add(MenuEntry("players", "⚙", getString(R.string.overlay_menu_controllers), "Configurar jogadores conectados"))
+        add(MenuEntry("overlay", "ⓘ", "Informações na tela", "FPS, RAM, FSR, NIS, CAS e GPU"))
+        add(MenuEntry("graphics", "▦", "Imagem e gráficos", "FSR 1.0, CAS, NIS, resolução e filtros"))
+        add(MenuEntry("lsfg", "LSFG", "LSFG • Geração de quadros", "Multiplicador, desempenho e Flow Scale"))
+        if (nativeStatesAvailable()) {
+          add(MenuEntry("save", "▣", getString(R.string.overlay_menu_save_state), "Salvar o progresso em um slot"))
+          add(MenuEntry("load", "↓", getString(R.string.overlay_menu_load_state), "Carregar ou excluir um estado salvo"))
+        }
+        if (discUri != null && !gameKey().startsWith("path:")) {
+          add(MenuEntry("mods", "▤", "Baixar mods e patches", "Conteúdo compatível deste jogo"))
+        }
+        if (runCheats.isNotEmpty()) {
+          add(MenuEntry("cheats", "★", getString(R.string.overlay_menu_cheats), "Ativar ou desativar trapaças do jogo"))
+        }
+        val exit = if (launchedExternally) R.string.overlay_menu_exit_frontend else R.string.overlay_menu_exit
+        add(MenuEntry("exit", "⏻", getString(exit), "Fechar o jogo", destructive = true))
+      }
+    }
+
+    var selectedId = "graphics"
+    fun onMenuEntry(entry: MenuEntry) {
+      when (entry.id) {
+        "graphics", "lsfg", "overlay" -> showSubmenu(entry.id)
+        "showControls" -> {
+          val on = !(controlsShown ?: !hasGamepad())
+          controlsShown = on
+          updateControllerVisibility()
+          showSubmenu(selectedId)
+        }
+        "edit" -> { editControls(); dismissPanel() }
+        "players" -> { showPlayers(); dismissPanel() }
+        "save" -> { saveStates.showSlots(save = true); dismissPanel() }
+        "load" -> { saveStates.showSlots(save = false); dismissPanel() }
+        "mods" -> { downloadModsForCurrentGame(); dismissPanel() }
+        "cheats" -> { showCheats(); dismissPanel() }
+        "exit" -> { exitGame(); dismissPanel() }
+      }
+    }
+
+    fun showSubmenu(id: String) {
+      selectedId = id
+      leftItems.removeAllViews()
+      for (entry in buildEntries()) {
+        leftItems.addView(quickMenuItem(entry.icon, entry.title, entry.description, entry.id == selectedId, entry.destructive) {
+          onMenuEntry(entry)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) })
+      }
+      rightContent.removeAllViews()
+      when (id) {
+        "graphics" -> {
+          rightIcon.text = "▦"
+          rightTitle.text = "Imagem e gráficos"
+          graphicsRows(rightContent)
+          rightFooter.visibility = View.VISIBLE
+        }
+        "lsfg" -> {
+          rightIcon.text = "LSFG"
+          rightTitle.text = "LSFG • Geração de quadros"
+          lsfgRows(rightContent)
+          rightFooter.visibility = View.GONE
+        }
+        "overlay" -> {
+          rightIcon.text = "ⓘ"
+          rightTitle.text = "Informações na tela"
+          overlayRows(rightContent)
+          rightFooter.visibility = View.GONE
+        }
+      }
+    }
+
+    resetButton.setOnClickListener {
+      prefs.renderScaleHalfSteps = DEFAULT_SCALE * 2
+      prefs.upscaleFilter = UPSCALE_BILINEAR
+      prefs.nis = false
+      prefs.nisSharpness = 0.5f
+      prefs.cas = true
+      prefs.casSharpness = 0.2f
+      prefs.anisotropyEnabled = true
+      prefs.anisotropyLevel = 16
+      refreshGraphics()
+      showSubmenu("graphics")
+    }
+    applyButton.setOnClickListener { dismissPanel() }
+
+    showSubmenu("graphics")
 
     dialog = showMenuDialog(AlertDialog.Builder(this).setView(root))
     dialog.window?.apply {
       setBackgroundDrawableResource(android.R.color.transparent)
-      setGravity(Gravity.END or Gravity.CENTER_VERTICAL)
+      setGravity(Gravity.CENTER)
       clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
       val metrics = resources.displayMetrics
-      val width = (metrics.widthPixels * 0.42f).toInt().coerceIn(dp(340), dp(520))
+      val width = (metrics.widthPixels * 0.88f).toInt().coerceIn(dp(620), dp(1100))
       val height = (metrics.heightPixels * 0.92f).toInt()
       setLayout(width, height)
     }
