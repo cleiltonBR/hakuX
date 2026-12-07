@@ -169,9 +169,20 @@ static const char k_lib[] =
     "  return mix(r, vec4(0.0), greaterThan(z, vec4(0.0)));\n"
     "}\n"
     "vec4 dst4(vec4 a, vec4 b) { return vec4(1.0, a.y * b.y, a.z, b.w); }\n"
-    "vec4 rcp4(float x) { return vec4(x == 0.0 ? uintBitsToFloat(0x7F800000u) : 1.0 / x); }\n"
+    /* RCP/RCC round toward zero, as the hardware (xemu v0.8.140, PR #3213):
+     * the reciprocal 1.0/src rounds up by half an ULP in places; when it
+     * does, one ULP back toward zero. FIXME: the hardware is not precisely
+     * round-toward-zero (nxdk test_vsh_rounding_rcp). */
+    "float rcpRoundTowardsZero(float src) {\n"
+    "  precise float r = 1.0 / src;\n"
+    "  if (isinf(r) || isnan(r) || r == 0.0) return r;\n"
+    "  precise float res = fma(abs(r), abs(src), -1.0);\n"
+    "  if (res > 0.0) return uintBitsToFloat(floatBitsToUint(r) - 1u);\n"
+    "  return r;\n"
+    "}\n"
+    "vec4 rcp4(float x) { return vec4(rcpRoundTowardsZero(x)); }\n"
     "vec4 rcc4(float x) {\n"
-    "  float r = 1.0 / x;\n"
+    "  float r = rcpRoundTowardsZero(x);\n"
     "  float m = clamp(abs(r), uintBitsToFloat(0x1F800000u), uintBitsToFloat(0x5F800000u));\n"
     "  return vec4((r < 0.0 || (r == 0.0 && floatBitsToUint(r) != 0u)) ? -m : m);\n"
     "}\n"
