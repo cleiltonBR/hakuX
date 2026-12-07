@@ -281,6 +281,7 @@ static bool coh_mem_newer(PbObj *o);
 static void coh_pend_wait(uint32_t pa, uint32_t len);
 static void coh_pend_wait_inplace(uint32_t pa, uint32_t len);
 static void coh_wait(uint64_t v);
+static void hle_vsh_carryover_update(uint32_t start);
 static uint64_t coh_land(PbObj *o);
 static void coh_serve(void);
 static void coh_shown(PbObj *o);
