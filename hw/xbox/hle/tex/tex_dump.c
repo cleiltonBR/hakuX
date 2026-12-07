@@ -316,20 +316,37 @@ static bool dump_write_dds(const TexDumpItem *item)
     return ok;
 }
 
+/* Content fingerprint shared with the custom-texture loader (see
+ * tex_dump.h): FNV-1a over the format, dimensions and every pixel byte,
+ * plus CRC32 over the pixels. The meta words are hashed as three uint32
+ * values, exactly as dump_hash64 did before this refactor. */
+void hle_tex_content_hash(uint32_t format, uint32_t width, uint32_t height,
+                         const void *pixels, uint32_t size,
+                         uint64_t *hash_out, uint32_t *crc_out)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    uint32_t meta[3] = { format, width, height };
+    const uint8_t *m = (const uint8_t *)meta;
+    for (size_t i = 0; i < sizeof(meta); ++i) {
+        hash ^= m[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    const uint8_t *p = (const uint8_t *)pixels;
+    for (uint32_t i = 0; i < size; ++i) {
+        hash ^= p[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    if (hash_out) *hash_out = hash;
+    if (crc_out) *crc_out = png_crc32(pixels, size);
+}
+
 static uint64_t dump_hash64(const TexDumpItem *item)
 {
     /* FNV-1a is used only as a fast bucket key; equality is confirmed by
      * dimensions and byte size to make accidental matches negligible. */
-    uint64_t hash = UINT64_C(14695981039346656037);
-    const uint8_t *meta = (const uint8_t *)&item->format;
-    for (size_t i = 0; i < sizeof(item->format) + sizeof(item->width) + sizeof(item->height); ++i) {
-        hash ^= meta[i];
-        hash *= UINT64_C(1099511628211);
-    }
-    for (uint32_t i = 0; i < item->size; ++i) {
-        hash ^= item->pixels[i];
-        hash *= UINT64_C(1099511628211);
-    }
+    uint64_t hash = 0;
+    hle_tex_content_hash(item->format, item->width, item->height,
+                         item->pixels, item->size, &hash, NULL);
     return hash;
 }
 
@@ -353,7 +370,7 @@ static bool dump_find_duplicate(const TexDumpItem *item, uint32_t *canonical_id,
     return false;
 }
 
-static bool dump_remember(const TexDumpItem *item)
+static bool dump_remember(const TexDumpItem *item, uint64_t *hash_out, uint32_t *crc_out)
 {
     TexDumpSeen *seen = calloc(1, sizeof(*seen));
     if (!seen) return false;
@@ -363,6 +380,8 @@ static bool dump_remember(const TexDumpItem *item)
     seen->width = item->width; seen->height = item->height; seen->size = item->size;
     seen->next = g_dump_seen;
     g_dump_seen = seen;
+    if (hash_out) *hash_out = seen->hash;
+    if (crc_out) *crc_out = seen->crc;
     return true;
 }
 
@@ -378,6 +397,137 @@ static void dump_write_alias(const TexDumpItem *item, uint32_t id, uint32_t form
             item->id, item->width, item->height, item->format,
             id, width, height, format);
     fclose(f);
+}
+
+/* Content-hash index (texture_hashes.txt in the dump dir). One line per
+ * dumped texture key: "<id> <w>x<h> f<fmt> <hash64 hex> <crc32 hex>".
+ *
+ * Why this exists: the dump filename (and the custom PNG that takes its
+ * name) is keyed only by ID + dimensions + format, so two different
+ * surfaces can share one name — either because the game reuses the same
+ * texture ID for both, or because identical bytes at dump time made one
+ * an alias of the other. The user then edits one PNG and it lands on both
+ * surfaces (a floor texture on a wall). The loader imports this index
+ * with the custom PNGs and only applies a replacement when the original
+ * texture's current content hash matches the hash recorded for that file
+ * at dump time. A missing index (old dumps, community HD packs) keeps
+ * the previous filename-only behaviour, so nothing already shipped
+ * breaks. Duplicates get no line of their own: the canonical texture's
+ * line is the content hash, and the loader checks the alias target's
+ * line. */
+typedef struct TexDumpHash {
+    struct TexDumpHash *next;
+    uint32_t id, format, width, height;
+    uint64_t hash;
+    uint32_t crc;
+} TexDumpHash;
+static TexDumpHash *g_dump_hash_written;
+
+static bool dump_hash_seen(uint32_t id, uint32_t format, uint32_t width, uint32_t height,
+                           uint64_t hash, uint32_t crc)
+{
+    for (TexDumpHash *it = g_dump_hash_written; it; it = it->next) {
+        if (it->id == id && it->format == format && it->width == width &&
+            it->height == height && it->hash == hash && it->crc == crc)
+            return true;
+    }
+    return false;
+}
+
+static bool dump_hash_remember(uint32_t id, uint32_t format, uint32_t width, uint32_t height,
+                               uint64_t hash, uint32_t crc)
+{
+    if (dump_hash_seen(id, format, width, height, hash, crc)) return false;
+    TexDumpHash *entry = calloc(1, sizeof(*entry));
+    if (!entry) return false;
+    entry->id = id; entry->format = format; entry->width = width; entry->height = height;
+    entry->hash = hash; entry->crc = crc;
+    entry->next = g_dump_hash_written;
+    g_dump_hash_written = entry;
+    return true;
+}
+
+static void dump_write_hash(uint32_t id, uint32_t format, uint32_t width, uint32_t height,
+                            uint64_t hash, uint32_t crc)
+{
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/texture_hashes.txt", g_dump_dir) >= (int)sizeof(path))
+        return;
+    FILE *f = fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "%08x %ux%u f%x %016llx %08x\n",
+            id, width, height, format, (unsigned long long)hash, crc);
+    fclose(f);
+}
+
+/* Session start: collapse the hash index to one line per key, keeping the
+ * LAST occurrence (the freshest dump wins: a texture dumped blank and
+ * filled later must be recorded with its filled content). Unparseable
+ * lines are kept verbatim. Rewrites only when a repeated key was dropped,
+ * via a temp file in the same dir, so a failure leaves the original
+ * untouched. The kept entries are remembered so this session never appends
+ * them again. */
+static void dump_hash_dedup_file(void)
+{
+    char path[PATH_MAX], tmp_path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/texture_hashes.txt", g_dump_dir) >= (int)sizeof(path) ||
+        snprintf(tmp_path, sizeof(tmp_path), "%s/.texture_hashes.txt.tmp", g_dump_dir) >= (int)sizeof(tmp_path))
+        return;
+    FILE *in = fopen(path, "r");
+    if (!in) return;
+    /* Pass 1: remember every entry, last occurrence winning per key, and
+     * keep unparseable lines aside to write them back verbatim. */
+    unsigned dropped = 0;
+    char *kept_raw = NULL;
+    size_t kept_raw_len = 0, kept_raw_cap = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), in)) {
+        uint32_t id, w, h, fmt, crc;
+        unsigned long long hash;
+        if (sscanf(line, "%x %ux%u f%x %llx %x", &id, &w, &h, &fmt, &hash, &crc) != 6) {
+            size_t len = strlen(line);
+            if (kept_raw_len + len + 1 > kept_raw_cap) {
+                size_t ncap = (kept_raw_len + len + 1) * 2 + 64;
+                char *nbuf = realloc(kept_raw, ncap);
+                if (!nbuf) { free(kept_raw); fclose(in); return; }
+                kept_raw = nbuf;
+                kept_raw_cap = ncap;
+            }
+            memcpy(kept_raw + kept_raw_len, line, len);
+            kept_raw_len += len;
+            kept_raw[kept_raw_len] = 0;
+            continue;
+        }
+        TexDumpHash *found = NULL;
+        for (TexDumpHash *it = g_dump_hash_written; it; it = it->next) {
+            if (it->id == id && it->format == fmt && it->width == w && it->height == h) {
+                found = it;
+                break;
+            }
+        }
+        if (found) {
+            found->hash = hash;
+            found->crc = crc;
+            dropped++;
+            continue;
+        }
+        dump_hash_remember(id, fmt, w, h, hash, crc);
+    }
+    fclose(in);
+    if (!dropped) { free(kept_raw); return; }
+    /* Pass 2: one line per key with the freshest hash, raw lines first. */
+    FILE *out = fopen(tmp_path, "w");
+    if (!out) { free(kept_raw); return; }
+    if (kept_raw_len) fwrite(kept_raw, 1, kept_raw_len, out);
+    free(kept_raw);
+    for (TexDumpHash *it = g_dump_hash_written; it; it = it->next) {
+        fprintf(out, "%08x %ux%u f%x %016llx %08x\n",
+                it->id, it->width, it->height, it->format,
+                (unsigned long long)it->hash, it->crc);
+    }
+    if (fclose(out)) { remove(tmp_path); return; }
+    rename(tmp_path, path);
+    fprintf(stderr, "hakuX texture dump: hash index deduped, %u repeated lines dropped\n", dropped);
 }
 
 static void *tex_dump_worker(void *unused)
@@ -415,9 +565,21 @@ static void *tex_dump_worker(void *unused)
             if (g_dump_format != 1) ok = dump_write_dds(item);
             if (g_dump_format != 0) ok = dump_write_png(item) && ok;
             if (ok) {
+                /* Record this texture's content hash, so a custom PNG
+                 * named after it is only applied when the original still
+                 * holds the same content (see texture_hashes.txt). */
+                uint64_t hash = 0;
+                uint32_t crc = 0;
                 pthread_mutex_lock(&g_dump_lock);
-                if (!dump_remember(item)) ok = false;
+                bool remembered = dump_remember(item, &hash, &crc);
+                bool write_hash = remembered &&
+                    !dump_hash_seen(item->id, item->format, item->width, item->height, hash, crc);
+                if (write_hash)
+                    dump_hash_remember(item->id, item->format, item->width, item->height, hash, crc);
                 pthread_mutex_unlock(&g_dump_lock);
+                if (!remembered) ok = false;
+                if (ok && write_hash)
+                    dump_write_hash(item->id, item->format, item->width, item->height, hash, crc);
             }
             if (ok) g_dump_saved++;
         }
@@ -446,6 +608,7 @@ static void tex_dump_start(void)
     if (!dir || !dir[0]) return;
     if (snprintf(g_dump_dir, sizeof(g_dump_dir), "%s", dir) >= (int)sizeof(g_dump_dir)) { g_dump_dir[0] = 0; return; }
     dump_alias_dedup_file();
+    dump_hash_dedup_file();
     pthread_t thread;
     if (pthread_create(&thread, NULL, tex_dump_worker, NULL)) { g_dump_dir[0] = 0; return; }
     pthread_detach(thread);
@@ -497,3 +660,4 @@ void hle_tex_dump_flush(void)
     while (g_dump_queued || g_dump_active) pthread_cond_wait(&g_dump_idle, &g_dump_lock);
     pthread_mutex_unlock(&g_dump_lock);
 }
+

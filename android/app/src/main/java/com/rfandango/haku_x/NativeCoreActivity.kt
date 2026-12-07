@@ -352,7 +352,8 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
               when {
                 child.isDirectory -> collectPngs(child, depth + 1)
                 child.isFile && (child.name?.endsWith(".png", true) == true ||
-                  child.name?.equals("texture_aliases.txt", true) == true) -> documents += child
+                  child.name?.equals("texture_aliases.txt", true) == true ||
+                  child.name?.equals("texture_hashes.txt", true) == true) -> documents += child
               }
             }
           }

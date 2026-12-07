@@ -285,8 +285,15 @@ static uint32_t png_be32(const uint8_t *p)
            (uint32_t)p[2] << 8 | (uint32_t)p[3];
 }
 
+/* Resolve the replacement PNG for (id, fmt, w, h). On success *res_* holds
+ * the key the file was recorded under: the requested key for an exact
+ * match, the canonical key for an alias, the candidate file's key for a
+ * format fallback. The caller needs that key for content-hash
+ * verification: the file's name alone does not identify its content. */
 static bool tex_custom_png_path(char *path, size_t path_size,
-                                  uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
+                                  uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
+                                  uint32_t *res_id, uint32_t *res_w, uint32_t *res_h,
+                                  uint32_t *res_fmt)
 {
     const char *dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
     if (!dir || !*dir || !path || !path_size) return false;
@@ -294,6 +301,10 @@ static bool tex_custom_png_path(char *path, size_t path_size,
     int n = snprintf(path, path_size, "%s/tex_%08x_%ux%u_f%x.png", dir, id, w, h, fmt);
     if (n <= 0 || (size_t)n >= path_size) return false;
     if (access(path, R_OK) == 0) {
+        if (res_id) *res_id = id;
+        if (res_w) *res_w = w;
+        if (res_h) *res_h = h;
+        if (res_fmt) *res_fmt = fmt;
         hle_log("hakuX-hle-front", "CUSTOMTEX lookup=exact id=%08x key=%ux%u fmt=%x path=%s",
                 id, w, h, fmt, path);
         return true;
@@ -315,6 +326,10 @@ static bool tex_custom_png_path(char *path, size_t path_size,
                         access(alias_path, R_OK) == 0) {
                         fclose(index);
                         memcpy(path, alias_path, (size_t)an + 1);
+                        if (res_id) *res_id = cid;
+                        if (res_w) *res_w = cw;
+                        if (res_h) *res_h = ch;
+                        if (res_fmt) *res_fmt = cf;
                         hle_log("hakuX-hle-front", "CUSTOMTEX lookup=alias id=%08x key=%ux%u fmt=%x path=%s",
                                 id, w, h, fmt, path);
                         return true;
@@ -332,6 +347,7 @@ static bool tex_custom_png_path(char *path, size_t path_size,
     if (!folder) return true;
     struct dirent *entry;
     char fallback[PATH_MAX] = "";
+    uint32_t fallback_id = 0, fallback_w = 0, fallback_h = 0, fallback_fmt = 0;
     while ((entry = readdir(folder)) != NULL) {
         uint32_t file_id, file_w, file_h, file_fmt;
         char tail;
@@ -347,15 +363,27 @@ static bool tex_custom_png_path(char *path, size_t path_size,
         if (file_fmt == fmt) {
             memcpy(path, candidate, (size_t)cn + 1);
             closedir(folder);
+            if (res_id) *res_id = file_id;
+            if (res_w) *res_w = file_w;
+            if (res_h) *res_h = file_h;
+            if (res_fmt) *res_fmt = file_fmt;
             hle_log("hakuX-hle-front", "CUSTOMTEX lookup=format-fallback-exact id=%08x key=%ux%u fmt=%x path=%s",
                     id, w, h, fmt, path);
             return true;
         }
-        if (!fallback[0]) memcpy(fallback, candidate, (size_t)cn + 1);
+        if (!fallback[0]) {
+            memcpy(fallback, candidate, (size_t)cn + 1);
+            fallback_id = file_id; fallback_w = file_w;
+            fallback_h = file_h; fallback_fmt = file_fmt;
+        }
     }
     closedir(folder);
     if (fallback[0]) {
         memcpy(path, fallback, strlen(fallback) + 1);
+        if (res_id) *res_id = fallback_id;
+        if (res_w) *res_w = fallback_w;
+        if (res_h) *res_h = fallback_h;
+        if (res_fmt) *res_fmt = fallback_fmt;
         hle_log("hakuX-hle-front", "CUSTOMTEX lookup=format-fallback id=%08x key=%ux%u fmt=%x path=%s",
                 id, w, h, fmt, path);
         return true;
@@ -374,13 +402,24 @@ static bool tex_custom_png_path(char *path, size_t path_size,
     return true;
 }
 
-static bool tex_custom_png_exists(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
+/* Resolve the replacement PNG and confirm the file is readable. False
+ * when no replacement exists for (id, fmt, w, h). On success *out_path
+ * holds the file and *res_* the key it was recorded under. */
+static bool tex_custom_png_resolve(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h,
+                                   char *out_path, size_t out_size,
+                                   uint32_t *res_id, uint32_t *res_w, uint32_t *res_h,
+                                   uint32_t *res_fmt)
 {
     char path[PATH_MAX];
-    if (!tex_custom_png_path(path, sizeof(path), id, fmt, w, h)) return false;
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
-    fclose(f);
+    if (!tex_custom_png_path(path, sizeof(path), id, fmt, w, h,
+                             res_id, res_w, res_h, res_fmt))
+        return false;
+    if (access(path, R_OK) != 0) return false;
+    if (out_path && out_size) {
+        size_t n = strlen(path);
+        if (n >= out_size) return false;
+        memcpy(out_path, path, n + 1);
+    }
     return true;
 }
 
@@ -391,7 +430,7 @@ static bool tex_custom_png_dimensions(uint32_t id, uint32_t fmt, uint32_t key_w,
                                       uint32_t *out_w, uint32_t *out_h)
 {
     char path[PATH_MAX];
-    if (!tex_custom_png_path(path, sizeof(path), id, fmt, key_w, key_h)) return false;
+    if (!tex_custom_png_path(path, sizeof(path), id, fmt, key_w, key_h, NULL, NULL, NULL, NULL)) return false;
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     uint8_t header[24];
@@ -425,7 +464,7 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t key_w, uint32_t k
     if (!w || !h || depth != 1 || faces != 1) return false; /* PNG replaces the base level; mipmaps are discarded. */
 
     char path[PATH_MAX];
-    if (!tex_custom_png_path(path, sizeof(path), id, fmt, key_w, key_h)) return false;
+    if (!tex_custom_png_path(path, sizeof(path), id, fmt, key_w, key_h, NULL, NULL, NULL, NULL)) return false;
 
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -533,6 +572,99 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t key_w, uint32_t k
     return ok;
 }
 
+/* Content-hash index (texture_hashes.txt in the custom-textures dir,
+ * imported with the PNGs): one line per dumped texture key, "<id> <w>x<h>
+ * f<fmt> <hash64 hex> <crc32 hex>". Loaded once per session — the import
+ * copies the folder before the game starts, so it cannot change while
+ * playing. Last occurrence wins per key. */
+typedef struct TexHashEntry {
+    uint32_t id, w, h, fmt;
+    uint64_t hash;
+    uint32_t crc;
+} TexHashEntry;
+static TexHashEntry *g_tex_hashes;
+static size_t g_tex_hashes_n, g_tex_hashes_cap;
+static bool g_tex_hashes_loaded;
+
+static void tex_hash_index_load(void)
+{
+    if (g_tex_hashes_loaded) return;
+    g_tex_hashes_loaded = true;
+    const char *dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
+    if (!dir || !*dir) return;
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/texture_hashes.txt", dir) >= (int)sizeof(path)) return;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        uint32_t id, w, h, fmt, crc;
+        unsigned long long hash;
+        if (sscanf(line, "%x %ux%u f%x %llx %x", &id, &w, &h, &fmt, &hash, &crc) != 6)
+            continue;
+        /* Last occurrence wins: replace the stored hash for this key. */
+        TexHashEntry *found = NULL;
+        for (size_t i = 0; i < g_tex_hashes_n; i++) {
+            if (g_tex_hashes[i].id == id && g_tex_hashes[i].w == w &&
+                g_tex_hashes[i].h == h && g_tex_hashes[i].fmt == fmt) {
+                found = &g_tex_hashes[i];
+                break;
+            }
+        }
+        if (found) {
+            found->hash = hash;
+            found->crc = crc;
+            continue;
+        }
+        if (g_tex_hashes_n == g_tex_hashes_cap) {
+            size_t ncap = g_tex_hashes_cap ? g_tex_hashes_cap * 2 : 64;
+            TexHashEntry *nbuf = realloc(g_tex_hashes, ncap * sizeof(*nbuf));
+            if (!nbuf) break;
+            g_tex_hashes = nbuf;
+            g_tex_hashes_cap = ncap;
+        }
+        g_tex_hashes[g_tex_hashes_n].id = id;
+        g_tex_hashes[g_tex_hashes_n].w = w;
+        g_tex_hashes[g_tex_hashes_n].h = h;
+        g_tex_hashes[g_tex_hashes_n].fmt = fmt;
+        g_tex_hashes[g_tex_hashes_n].hash = hash;
+        g_tex_hashes[g_tex_hashes_n].crc = crc;
+        g_tex_hashes_n++;
+    }
+    fclose(f);
+}
+
+static const TexHashEntry *tex_hash_index_find(uint32_t id, uint32_t w, uint32_t h, uint32_t fmt)
+{
+    tex_hash_index_load();
+    for (size_t i = 0; i < g_tex_hashes_n; i++) {
+        if (g_tex_hashes[i].id == id && g_tex_hashes[i].w == w &&
+            g_tex_hashes[i].h == h && g_tex_hashes[i].fmt == fmt)
+            return &g_tex_hashes[i];
+    }
+    return NULL;
+}
+
+/* May the replacement recorded under (key_id, key_w, key_h, key_fmt) be
+ * applied to an original whose upload is (cur_fmt, cur_w, cur_h, pixels,
+ * size)? True when no hash was recorded for that key — old dumps and
+ * community HD packs keep the previous filename-only behaviour — or when
+ * the current content hash matches the recorded one. False when the
+ * recorded content differs: the PNG belongs to another surface (a floor
+ * texture must not land on a wall just because both share a key, or
+ * because an alias pointed one at the other). */
+static bool tex_custom_png_content_ok(uint32_t key_id, uint32_t key_w, uint32_t key_h,
+                                      uint32_t key_fmt, uint32_t cur_fmt, uint32_t cur_w,
+                                      uint32_t cur_h, const uint8_t *pixels, uint32_t size)
+{
+    const TexHashEntry *entry = tex_hash_index_find(key_id, key_w, key_h, key_fmt);
+    if (!entry) return true;
+    uint64_t hash = 0;
+    uint32_t crc = 0;
+    hle_tex_content_hash(cur_fmt, cur_w, cur_h, pixels, size, &hash, &crc);
+    return hash == entry->hash && crc == entry->crc;
+}
+
 /* The texels of texture d (header words h5; P8: palette pal, npal entries)
  * unswizzled or converted into the arena as object id's image (HLE_OP_TEX);
  * false if they can't be (format, memory, arena). */
@@ -592,9 +724,13 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
                  MAX(depth >> l, 1u);
     }
     total *= faces;
-    /* Try the replacement before reserving the guest upload. This avoids
-     * consuming arena space for both copies, and avoids any extra allocation
-     * for the overwhelmingly common case where no replacement PNG exists. */
+    /* Probe for a replacement first (a cheap filename lookup), but decode
+     * it only after the original is uploaded: the replacement is accepted
+     * only when the original's content hash matches the hash recorded for
+     * that file at dump time (see tex_custom_png_content_ok). Uploading
+     * the original first costs one arena block for replaced textures; the
+     * ring retires it, and the overwhelmingly common case — no replacement
+     * PNG — is unchanged. */
     uint8_t *dst = NULL;
     uint32_t off = HLE_ARENA_FULL;
     uint32_t upload_w = d.w, upload_h = d.h;
@@ -605,7 +741,9 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
      * a host-expanded format (P8/DXT/4444). Probe both keys, preferring the
      * exact format used by the upload path, then the original guest format. */
     uint32_t png_key_fmt = oxfmt;
-    bool png_found = png_size_ok && tex_custom_png_exists(id, png_key_fmt, d.w, d.h);
+    char png_path[PATH_MAX];
+    uint32_t png_res_id = 0, png_res_w = 0, png_res_h = 0, png_res_fmt = 0;
+    bool png_found = false;
     if (!getenv("HAKUX_CUSTOM_TEXTURE_DIR")) {
         static bool missing_dir_logged;
         if (!missing_dir_logged) {
@@ -613,52 +751,21 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
             hle_log("hakuX-hle-front", "CUSTOMTEX disabled-at-native: HAKUX_CUSTOM_TEXTURE_DIR is unset");
         }
     }
-    if (png_size_ok && !png_found && d.fmt != oxfmt &&
-        tex_custom_png_exists(id, d.fmt, d.w, d.h)) {
-        png_key_fmt = d.fmt;
-        png_found = true;
-        hle_log("hakuX-hle-front",
-                "custom PNG matched guest format key: id=%08x upload_fmt=%x guest_fmt=%x",
-                id, oxfmt, d.fmt);
+    if (png_size_ok) {
+        png_found = tex_custom_png_resolve(id, oxfmt, d.w, d.h, png_path, sizeof(png_path),
+                                           &png_res_id, &png_res_w, &png_res_h, &png_res_fmt);
+        if (!png_found && d.fmt != oxfmt &&
+            tex_custom_png_resolve(id, d.fmt, d.w, d.h, png_path, sizeof(png_path),
+                                   &png_res_id, &png_res_w, &png_res_h, &png_res_fmt)) {
+            png_key_fmt = d.fmt;
+            png_found = true;
+            hle_log("hakuX-hle-front",
+                    "custom PNG matched guest format key: id=%08x upload_fmt=%x guest_fmt=%x",
+                    id, oxfmt, d.fmt);
+        }
     }
     if (png_found) {
-        char png_path[PATH_MAX];
-        if (tex_custom_png_path(png_path, sizeof(png_path), id, png_key_fmt, d.w, d.h))
-            hle_log("hakuX-hle-front", "custom PNG found: %s", png_path);
-    }
-    if (png_found &&
-        tex_custom_png_dimensions(id, png_key_fmt, d.w, d.h, &png_w, &png_h) &&
-        png_w <= UINT32_MAX / 4 / png_h) {
-        png_total = png_w * png_h * 4;
-        uint8_t *png_dst = NULL;
-        uint32_t png_off = arena_alloc(png_total, 16, &png_dst);
-        if (png_off == HLE_ARENA_FULL) {
-            hle_log("hakuX-hle-front", "CUSTOMTEX reject=arena-allocation id=%08x bytes=%u",
-                    id, png_total);
-        }
-        if (png_off != HLE_ARENA_FULL &&
-            tex_custom_png(id, png_key_fmt, d.w, d.h, png_w, png_h, depth, levels, faces,
-                           png_dst, png_total)) {
-            off = png_off;
-            dst = png_dst;
-            total = png_total;
-            upload_w = png_w;
-            upload_h = png_h;
-            levels = 1; /* custom PNG contains only the base image */
-            custom_png_loaded = true;
-            oxfmt = HLE_XFMT_A8R8G8B8;
-            ofi = hle_fmt_info(oxfmt);
-            hle_log("hakuX-hle-front",
-                    "custom PNG texture %08x replaced %ux%u with %ux%u (original dump skipped)",
-                    id, d.w, d.h, upload_w, upload_h);
-            goto texture_ready;
-        }
-    }
-
-    if (png_found && !custom_png_loaded) {
-        hle_log("hakuX-hle-front",
-                "CUSTOMTEX reject=decode-or-upload id=%08x key_fmt=%x original=%ux%u png=%ux%u",
-                id, png_key_fmt, d.w, d.h, png_w, png_h);
+        hle_log("hakuX-hle-front", "custom PNG found: %s", png_path);
     }
 
     off = arena_alloc(total, 16, &dst);
@@ -718,6 +825,55 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
             }
             pos += n;
         }
+    }
+
+    /* Content-verified replacement (see the probe above): the PNG applies
+     * only when the original just uploaded still holds the content it was
+     * dumped with. A filename alone cannot tell a floor from a wall — both
+     * can share one key, or an alias can point one at the other. When the
+     * content differs, the original is kept (and dumped, as usual). With
+     * no hash recorded for the file, the old filename-only behaviour
+     * applies, so community HD packs keep working. */
+    if (png_found &&
+        !tex_custom_png_content_ok(png_res_id, png_res_w, png_res_h, png_res_fmt,
+                                   oxfmt, upload_w, upload_h, dst, total)) {
+        hle_log("hakuX-hle-front",
+                "CUSTOMTEX reject=content-hash-mismatch id=%08x key=%08x_%ux%u_f%x upload_fmt=%x",
+                id, png_res_id, png_res_w, png_res_h, png_res_fmt, oxfmt);
+        png_found = false;
+    }
+    if (png_found &&
+        tex_custom_png_dimensions(id, png_key_fmt, d.w, d.h, &png_w, &png_h) &&
+        png_w <= UINT32_MAX / 4 / png_h) {
+        png_total = png_w * png_h * 4;
+        uint8_t *png_dst = NULL;
+        uint32_t png_off = arena_alloc(png_total, 16, &png_dst);
+        if (png_off == HLE_ARENA_FULL) {
+            hle_log("hakuX-hle-front", "CUSTOMTEX reject=arena-allocation id=%08x bytes=%u",
+                    id, png_total);
+        }
+        if (png_off != HLE_ARENA_FULL &&
+            tex_custom_png(id, png_key_fmt, d.w, d.h, png_w, png_h, depth, levels, faces,
+                           png_dst, png_total)) {
+            off = png_off;
+            dst = png_dst;
+            total = png_total;
+            upload_w = png_w;
+            upload_h = png_h;
+            levels = 1; /* custom PNG contains only the base image */
+            custom_png_loaded = true;
+            oxfmt = HLE_XFMT_A8R8G8B8;
+            ofi = hle_fmt_info(oxfmt);
+            hle_log("hakuX-hle-front",
+                    "custom PNG texture %08x replaced %ux%u with %ux%u (original dump skipped)",
+                    id, d.w, d.h, upload_w, upload_h);
+        }
+    }
+
+    if (png_found && !custom_png_loaded) {
+        hle_log("hakuX-hle-front",
+                "CUSTOMTEX reject=decode-or-upload id=%08x key_fmt=%x original=%ux%u png=%ux%u",
+                id, png_key_fmt, d.w, d.h, png_w, png_h);
     }
 texture_ready:
     /* Copy the completed upload into a bounded worker queue; disk I/O stays
