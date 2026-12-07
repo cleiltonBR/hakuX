@@ -111,7 +111,7 @@ fun StoreScreen() {
   var favoritesOnly by remember { mutableStateOf(false) }
   var alphabetical by remember { mutableStateOf(false) }
   var favorites by remember { mutableStateOf(context.getSharedPreferences("hakux_store_favorites", android.content.Context.MODE_PRIVATE).getStringSet("ids", emptySet())?.toSet() ?: emptySet()) }
-  val selectedGame by remember { mutableStateOf<ArchiveXboxItem?>(null) }
+  var selectedGame by remember { mutableStateOf<ArchiveXboxItem?>(null) }
   var detailsGame by remember { mutableStateOf<ArchiveXboxItem?>(null) }
   var options by remember { mutableStateOf<List<ArchiveDownloadOption>>(emptyList()) }
   var selectedOption by remember { mutableStateOf<ArchiveDownloadOption?>(null) }

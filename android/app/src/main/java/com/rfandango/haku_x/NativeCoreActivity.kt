@@ -2413,14 +2413,18 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     }
 
     var selectedId = "graphics"
+    // onMenuEntry and showSubmenu call each other, but a local function is
+    // only visible after its declaration: the calls from onMenuEntry go
+    // through this reference, assigned right after showSubmenu is declared.
+    lateinit var showSubmenuRef: (String) -> Unit
     fun onMenuEntry(entry: MenuEntry) {
       when (entry.id) {
-        "graphics", "lsfg", "overlay" -> showSubmenu(entry.id)
+        "graphics", "lsfg", "overlay" -> showSubmenuRef(entry.id)
         "showControls" -> {
           val on = !(controlsShown ?: !hasGamepad())
           controlsShown = on
           updateControllerVisibility()
-          showSubmenu(selectedId)
+          showSubmenuRef(selectedId)
         }
         "edit" -> { editControls(); dismissPanel() }
         "players" -> { showPlayers(); dismissPanel() }
@@ -2462,6 +2466,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         }
       }
     }
+    showSubmenuRef = ::showSubmenu
 
     resetButton.setOnClickListener {
       prefs.renderScaleHalfSteps = DEFAULT_SCALE * 2
