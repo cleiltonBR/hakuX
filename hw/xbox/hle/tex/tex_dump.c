@@ -32,6 +32,79 @@ typedef struct TexDumpSeen {
 } TexDumpSeen;
 static TexDumpSeen *g_dump_seen;
 
+/* Alias lines already present in texture_aliases.txt (kept across sessions
+ * by the session-start dedup below, or written this session). One entry per
+ * full 8-field alias key, so the same duplicate is never appended twice. */
+typedef struct TexDumpAlias {
+    struct TexDumpAlias *next;
+    uint32_t aid, aw, ah, af, cid, cw, ch, cf;
+} TexDumpAlias;
+static TexDumpAlias *g_dump_alias_written;
+
+static bool dump_alias_seen(uint32_t aid, uint32_t aw, uint32_t ah, uint32_t af,
+                            uint32_t cid, uint32_t cw, uint32_t ch, uint32_t cf)
+{
+    for (TexDumpAlias *it = g_dump_alias_written; it; it = it->next) {
+        if (it->aid == aid && it->aw == aw && it->ah == ah && it->af == af &&
+            it->cid == cid && it->cw == cw && it->ch == ch && it->cf == cf)
+            return true;
+    }
+    return false;
+}
+
+static bool dump_alias_remember(uint32_t aid, uint32_t aw, uint32_t ah, uint32_t af,
+                                uint32_t cid, uint32_t cw, uint32_t ch, uint32_t cf)
+{
+    if (dump_alias_seen(aid, aw, ah, af, cid, cw, ch, cf)) return false;
+    TexDumpAlias *alias = calloc(1, sizeof(*alias));
+    if (!alias) return false;
+    alias->aid = aid; alias->aw = aw; alias->ah = ah; alias->af = af;
+    alias->cid = cid; alias->cw = cw; alias->ch = ch; alias->cf = cf;
+    alias->next = g_dump_alias_written;
+    g_dump_alias_written = alias;
+    return true;
+}
+
+/* Session start: drop repeated lines from the alias index, keeping the
+ * first occurrence of each key (and any unparseable line verbatim), and
+ * remember the kept keys so this session never appends them again. The
+ * index is rewritten only when a duplicate was dropped, via a temp file
+ * in the same dir, so a failure leaves the original untouched. */
+static void dump_alias_dedup_file(void)
+{
+    char path[PATH_MAX], tmp_path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/texture_aliases.txt", g_dump_dir) >= (int)sizeof(path) ||
+        snprintf(tmp_path, sizeof(tmp_path), "%s/.texture_aliases.txt.tmp", g_dump_dir) >= (int)sizeof(tmp_path))
+        return;
+    FILE *in = fopen(path, "r");
+    if (!in) return;
+    FILE *out = fopen(tmp_path, "w");
+    if (!out) { fclose(in); return; }
+    unsigned dropped = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), in)) {
+        uint32_t aid, aw, ah, af, cid, cw, ch, cf;
+        if (sscanf(line, "%x %ux%u f%x %x %ux%u f%x",
+                   &aid, &aw, &ah, &af, &cid, &cw, &ch, &cf) != 8) {
+            fputs(line, out);
+            continue;
+        }
+        if (dump_alias_seen(aid, aw, ah, af, cid, cw, ch, cf)) {
+            dropped++;
+            continue;
+        }
+        dump_alias_remember(aid, aw, ah, af, cid, cw, ch, cf);
+        fprintf(out, "%08x %ux%u f%x %08x %ux%u f%x\n",
+                aid, aw, ah, af, cid, cw, ch, cf);
+    }
+    fclose(in);
+    if (fclose(out)) { remove(tmp_path); return; }
+    if (dropped) rename(tmp_path, path);
+    else remove(tmp_path);
+    if (dropped)
+        fprintf(stderr, "hakuX texture dump: alias index deduped, %u repeated lines dropped\n", dropped);
+}
+
 static uint32_t png_crc32(const uint8_t *p, size_t n)
 {
     uint32_t c = 0xffffffffu;
@@ -324,7 +397,19 @@ static void *tex_dump_worker(void *unused)
         pthread_mutex_unlock(&g_dump_lock);
         bool ok = true;
         if (duplicate) {
-            dump_write_alias(item, canonical_id, canonical_format, canonical_width, canonical_height);
+            /* Append the alias once per key: repeats across sessions were
+             * already deduped at session start and remembered above. */
+            pthread_mutex_lock(&g_dump_lock);
+            bool write_alias = !dump_alias_seen(item->id, item->width, item->height, item->format,
+                                                canonical_id, canonical_width, canonical_height,
+                                                canonical_format);
+            if (write_alias)
+                dump_alias_remember(item->id, item->width, item->height, item->format,
+                                    canonical_id, canonical_width, canonical_height,
+                                    canonical_format);
+            pthread_mutex_unlock(&g_dump_lock);
+            if (write_alias)
+                dump_write_alias(item, canonical_id, canonical_format, canonical_width, canonical_height);
             g_dump_duplicates++;
         } else {
             if (g_dump_format != 1) ok = dump_write_dds(item);
@@ -360,6 +445,7 @@ static void tex_dump_start(void)
     else if (fmt && !strcmp(fmt, "both")) g_dump_format = 2;
     if (!dir || !dir[0]) return;
     if (snprintf(g_dump_dir, sizeof(g_dump_dir), "%s", dir) >= (int)sizeof(g_dump_dir)) { g_dump_dir[0] = 0; return; }
+    dump_alias_dedup_file();
     pthread_t thread;
     if (pthread_create(&thread, NULL, tex_dump_worker, NULL)) { g_dump_dir[0] = 0; return; }
     pthread_detach(thread);

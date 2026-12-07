@@ -285,6 +285,41 @@ static uint32_t png_be32(const uint8_t *p)
            (uint32_t)p[2] << 8 | (uint32_t)p[3];
 }
 
+/* An alias index in dir maps a duplicate guest key to the canonical image
+ * stored in that same dir. The match is the full key (ID + original
+ * dimensions + format): an ID alone is never enough, IDs are reused for
+ * unrelated textures. */
+static bool tex_custom_png_alias_path(char *path, size_t path_size, const char *dir,
+                                      uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
+{
+    char index_path[PATH_MAX];
+    if (!dir || !*dir || !path || !path_size ||
+        snprintf(index_path, sizeof(index_path), "%s/texture_aliases.txt", dir) >= (int)sizeof(index_path))
+        return false;
+    FILE *index = fopen(index_path, "r");
+    if (!index) return false;
+    bool found = false;
+    uint32_t aid, aw, ah, af, cid, cw, ch, cf;
+    while (fscanf(index, "%x %ux%u f%x %x %ux%u f%x",
+                  &aid, &aw, &ah, &af, &cid, &cw, &ch, &cf) == 8) {
+        if (aid == id && aw == w && ah == h && af == fmt) {
+            char alias_path[PATH_MAX];
+            int an = snprintf(alias_path, sizeof(alias_path),
+                              "%s/tex_%08x_%ux%u_f%x.png", dir, cid, cw, ch, cf);
+            if (an > 0 && (size_t)an < sizeof(alias_path) &&
+                access(alias_path, R_OK) == 0) {
+                memcpy(path, alias_path, (size_t)an + 1);
+                hle_log("hakuX-hle-front", "CUSTOMTEX lookup=alias id=%08x key=%ux%u fmt=%x path=%s",
+                        id, w, h, fmt, path);
+                found = true;
+                break;
+            }
+        }
+    }
+    fclose(index);
+    return found;
+}
+
 static bool tex_custom_png_path(char *path, size_t path_size,
                                   uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
 {
@@ -299,31 +334,15 @@ static bool tex_custom_png_path(char *path, size_t path_size,
         return true;
     }
 
-    /* Deduplicated dumps map the original guest key to the canonical image. */
-    char index_path[PATH_MAX];
-    if (snprintf(index_path, sizeof(index_path), "%s/texture_aliases.txt", dir) < (int)sizeof(index_path)) {
-        FILE *index = fopen(index_path, "r");
-        if (index) {
-            uint32_t aid, aw, ah, af, cid, cw, ch, cf;
-            while (fscanf(index, "%x %ux%u f%x %x %ux%u f%x",
-                          &aid, &aw, &ah, &af, &cid, &cw, &ch, &cf) == 8) {
-                if (aid == id && aw == w && ah == h && af == fmt) {
-                    char alias_path[PATH_MAX];
-                    int an = snprintf(alias_path, sizeof(alias_path),
-                                      "%s/tex_%08x_%ux%u_f%x.png", dir, cid, cw, ch, cf);
-                    if (an > 0 && (size_t)an < sizeof(alias_path) &&
-                        access(alias_path, R_OK) == 0) {
-                        fclose(index);
-                        memcpy(path, alias_path, (size_t)an + 1);
-                        hle_log("hakuX-hle-front", "CUSTOMTEX lookup=alias id=%08x key=%ux%u fmt=%x path=%s",
-                                id, w, h, fmt, path);
-                        return true;
-                    }
-                }
-            }
-            fclose(index);
-        }
-    }
+    /* Deduplicated dumps map the original guest key to the canonical image.
+     * The dump writes its index to the dump dir, not the custom-textures
+     * dir, so check both: an imported index in the custom dir first, then
+     * the live dump dir's index (whose canonical PNG is the dumped original
+     * itself, identical in content to the duplicate's). */
+    if (tex_custom_png_alias_path(path, path_size, dir, id, fmt, w, h)) return true;
+    const char *dump_dir = getenv("HAKUX_TEXTURE_DUMP_DIR");
+    if (dump_dir && *dump_dir && strcmp(dump_dir, dir) &&
+        tex_custom_png_alias_path(path, path_size, dump_dir, id, fmt, w, h)) return true;
 
     /* The texture's host upload format can change with GPU capabilities.
      * Older dumps may therefore have the same ID and original dimensions
