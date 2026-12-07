@@ -124,10 +124,10 @@ enum class LibraryFilter { ALL, FAVORITES, HISTORY }
 
 /**
  * The home, following the approved redesign: the logo and the green X sphere
- * up top (wifi only, no settings gear, no tech on the home), the featured
- * game's hero with Jogar / Mais Opções, the "Em destaque" cover carousel,
- * the "Biblioteca" grid, and the slogan at the bottom. Configuration lives
- * in the sidebar / bottom bar, not here.
+ * up top (wifi only, no settings gear, no tech on the home), the hero of the
+ * game the "Em destaque" carousel has selected, with Jogar / Mais Opções,
+ * the carousel itself, the "Biblioteca" grid, and the slogan at the bottom.
+ * Configuration lives in the sidebar / bottom bar, not here.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -314,7 +314,11 @@ private fun HomeLibrary(
   LaunchedEffect(carouselState, games.size) {
     snapshotFlow { carouselState.firstVisibleItemIndex }.collect { carouselIndex = it }
   }
-  val featured = games.firstOrNull()
+  // The hero follows the carousel: the selected cover's game (the snapped
+  // first visible item) is the hero's game, so sliding the carousel changes
+  // the hero's cover, title, description and Jogar / Mais Opções with it.
+  // Launching is unchanged: tapping a card still starts its game.
+  val featured = games.getOrNull(carouselIndex) ?: games.firstOrNull()
   fun gameKeyFor(game: Game) =
     GameOverrides.gameKey(info[game.uri]?.titleId ?: 0L, info[game.uri]?.version ?: 0L, game.relativePath)
 

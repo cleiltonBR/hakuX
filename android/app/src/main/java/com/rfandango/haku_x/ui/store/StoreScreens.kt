@@ -22,7 +22,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.CardDefaults
 import androidx.compose.foundation.horizontalScroll
@@ -76,6 +75,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.rfandango.haku_x.data.CustomCoverSource
 import com.rfandango.haku_x.data.XboxCoverCache
+import com.rfandango.haku_x.ui.common.HakuXGreen
+import com.rfandango.haku_x.ui.common.XboxSphere
 import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.Storage
 import com.rfandango.haku_x.data.store.ArchiveDownload
@@ -110,11 +111,13 @@ fun StoreScreen() {
   var favoritesOnly by remember { mutableStateOf(false) }
   var alphabetical by remember { mutableStateOf(false) }
   var favorites by remember { mutableStateOf(context.getSharedPreferences("hakux_store_favorites", android.content.Context.MODE_PRIVATE).getStringSet("ids", emptySet())?.toSet() ?: emptySet()) }
-  var selectedGame by remember { mutableStateOf<ArchiveXboxItem?>(null) }
+  val selectedGame by remember { mutableStateOf<ArchiveXboxItem?>(null) }
   var detailsGame by remember { mutableStateOf<ArchiveXboxItem?>(null) }
   var options by remember { mutableStateOf<List<ArchiveDownloadOption>>(emptyList()) }
   var selectedOption by remember { mutableStateOf<ArchiveDownloadOption?>(null) }
   val gridState = rememberLazyGridState()
+  // The redesign's shared look: the theme's near-black surfaces and green.
+  val colors = MaterialTheme.colorScheme
 
   fun toggleFavorite(id: String) {
     favorites = if (id in favorites) favorites - id else favorites + id
@@ -177,19 +180,18 @@ fun StoreScreen() {
   if (detailsGame == null) {
   Column(
     modifier = Modifier.fillMaxSize()
-      .background(Brush.verticalGradient(listOf(Color(0xFF020503), Color(0xFF07140B), Color(0xFF020503))))
+      .background(Brush.verticalGradient(listOf(Color(0xFF0A140D), Color(0xFF050806), Color(0xFF050806))))
       .padding(horizontal = 12.dp, vertical = 8.dp),
     verticalArrangement = Arrangement.spacedBy(9.dp),
   ) {
     if (selectedStoreTab == "catalog") {
       Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(modifier = Modifier.size(58.dp).background(Brush.radialGradient(listOf(Color(0xFF39FF14), Color(0xFF12351A), Color.Transparent)), CircleShape), contentAlignment = Alignment.Center) {
-          Text("X", color = Color.White, style = MaterialTheme.typography.headlineLarge)
-        }
+        // The same glowing green X sphere as the home header.
+        XboxSphere(size = 58.dp)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
           Text("Loja", style = MaterialTheme.typography.headlineMedium, color = Color.White, maxLines = 1, softWrap = false)
-          Text("XBOX CLÁSSICO", style = MaterialTheme.typography.titleMedium, color = Color(0xFF39FF14), maxLines = 1, softWrap = false)
-          Text("Catálogo online · ${results.size} jogos carregados", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB9C5BC), maxLines = 1, softWrap = false)
+          Text("XBOX CLÁSSICO", style = MaterialTheme.typography.titleMedium, color = HakuXGreen, maxLines = 1, softWrap = false)
+          Text("Catálogo online · ${results.size} jogos carregados", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1, softWrap = false)
         }
       }
       Row(
@@ -200,11 +202,11 @@ fun StoreScreen() {
         androidx.compose.material3.OutlinedButton(
           onClick = { selectedStoreTab = "minerva" },
           shape = RoundedCornerShape(18.dp),
-          border = BorderStroke(1.dp, Color(0xFF39FF14)),
+          border = BorderStroke(1.dp, HakuXGreen),
           contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         ) {
           Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("M", color = Color(0xFF39FF14), style = MaterialTheme.typography.titleLarge)
+            Text("M", color = HakuXGreen, style = MaterialTheme.typography.titleLarge)
             Text("MiNERVA", color = Color.White, style = MaterialTheme.typography.labelSmall)
             Text("Xbox", color = Color.White, style = MaterialTheme.typography.labelSmall)
           }
@@ -212,11 +214,11 @@ fun StoreScreen() {
         androidx.compose.material3.OutlinedButton(
           onClick = { selectedStoreTab = "torrents" },
           shape = RoundedCornerShape(18.dp),
-          border = BorderStroke(1.dp, Color(0xFF39FF14)),
+          border = BorderStroke(1.dp, HakuXGreen),
           contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 9.dp, vertical = 8.dp),
         ) {
           Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("⇩", color = Color(0xFF39FF14), style = MaterialTheme.typography.titleLarge)
+            Text("⇩", color = HakuXGreen, style = MaterialTheme.typography.titleLarge)
             Text("Torrents", color = Color.White, style = MaterialTheme.typography.labelSmall)
             Text("P2P", color = Color.White, style = MaterialTheme.typography.labelSmall)
           }
@@ -224,11 +226,11 @@ fun StoreScreen() {
         androidx.compose.material3.OutlinedButton(
           onClick = { selectedStoreTab = "link" },
           shape = RoundedCornerShape(18.dp),
-          border = BorderStroke(1.dp, Color(0xFF39FF14)),
+          border = BorderStroke(1.dp, HakuXGreen),
           contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         ) {
           Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("↗", color = Color(0xFF39FF14), style = MaterialTheme.typography.titleLarge)
+            Text("↗", color = HakuXGreen, style = MaterialTheme.typography.titleLarge)
             Text("Importar", color = Color.White, style = MaterialTheme.typography.labelSmall)
             Text("por link", color = Color.White, style = MaterialTheme.typography.labelSmall)
           }
@@ -246,7 +248,7 @@ fun StoreScreen() {
         Button(
           modifier = Modifier.height(54.dp),
           shape = RoundedCornerShape(28.dp),
-          colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF39FF14), contentColor = Color(0xFF061006)),
+          colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
           contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 15.dp),
           onClick = { loadCatalog(reset = true, term = query.trim()) },
           enabled = !loading && (query.isBlank() || query.trim().length >= 2),
@@ -260,10 +262,10 @@ fun StoreScreen() {
             onClick = { selectedGenre = genre },
             label = { Text("$glyph  $genre", style = MaterialTheme.typography.labelSmall) },
             colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-              selectedContainerColor = Color(0xFF39FF14), selectedLabelColor = Color(0xFF061006),
-              containerColor = Color(0xFF080E0A), labelColor = Color(0xFFE4EEE6),
+              selectedContainerColor = HakuXGreen, selectedLabelColor = Color(0xFF061006),
+              containerColor = colors.surfaceContainerLow, labelColor = colors.onSurface,
             ),
-            border = FilterChipDefaults.filterChipBorder(enabled = true, selected = selectedGenre == genre, borderColor = Color(0xFF294A32), selectedBorderColor = Color(0xFF39FF14)),
+            border = FilterChipDefaults.filterChipBorder(enabled = true, selected = selectedGenre == genre, borderColor = colors.outlineVariant, selectedBorderColor = HakuXGreen),
           )
         }
       }
@@ -272,28 +274,28 @@ fun StoreScreen() {
           modifier = Modifier.weight(1f).height(42.dp), selected = favoritesOnly,
           onClick = { favoritesOnly = !favoritesOnly },
           label = { Text("♥  Favoritos", style = MaterialTheme.typography.labelMedium) },
-          colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF18321D), selectedLabelColor = Color(0xFFFF5252), containerColor = Color(0xFF080E0A), labelColor = Color.White),
-          border = FilterChipDefaults.filterChipBorder(enabled = true, selected = favoritesOnly, borderColor = Color(0xFF294A32), selectedBorderColor = Color(0xFF39FF14)),
+          colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF18321D), selectedLabelColor = Color(0xFFFF5252), containerColor = colors.surfaceContainerLow, labelColor = Color.White),
+          border = FilterChipDefaults.filterChipBorder(enabled = true, selected = favoritesOnly, borderColor = colors.outlineVariant, selectedBorderColor = HakuXGreen),
         )
         FilterChip(
           modifier = Modifier.weight(1f).height(42.dp), selected = alphabetical,
           onClick = { alphabetical = !alphabetical },
           label = { Text("☷  ${if (alphabetical) "A–Z" else "Ordem"}", style = MaterialTheme.typography.labelMedium) },
-          colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(containerColor = Color(0xFF080E0A), labelColor = Color.White),
-          border = FilterChipDefaults.filterChipBorder(enabled = true, selected = alphabetical, borderColor = Color(0xFF294A32), selectedBorderColor = Color(0xFF39FF14)),
+          colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(containerColor = colors.surfaceContainerLow, labelColor = Color.White),
+          border = FilterChipDefaults.filterChipBorder(enabled = true, selected = alphabetical, borderColor = colors.outlineVariant, selectedBorderColor = HakuXGreen),
         )
         TextButton(onClick = { selectedGenre = "Todos"; favoritesOnly = false; alphabetical = false; query = ""; if (loadedQuery.isNotEmpty()) loadCatalog(true, "") }, modifier = Modifier.weight(0.8f)) {
-          Text("♟ Limpar", color = Color(0xFF39FF14), style = MaterialTheme.typography.labelMedium)
+          Text("♟ Limpar", color = HakuXGreen, style = MaterialTheme.typography.labelMedium)
         }
       }
       Row(
-        modifier = Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFF0C1C10), Color(0xFF142A18), Color(0xFF0C1C10))), RoundedCornerShape(24.dp))
-          .border(1.dp, Color(0xFF286A31), RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 11.dp),
+        modifier = Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(24.dp))
+          .border(1.dp, colors.outlineVariant, RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly,
       ) {
-        Text("▰  ${message.substringBefore("·").trim()}", color = Color(0xFFE2F5E5), style = MaterialTheme.typography.labelMedium, maxLines = 1, modifier = Modifier.weight(1f))
-        Box(Modifier.width(1.dp).height(22.dp).background(Color(0xFF376B3D)))
-        Text("♜  ${results.size} carregados", color = Color(0xFFBFE8C5), style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.85f), maxLines = 1)
+        Text("▰  ${message.substringBefore("·").trim()}", color = colors.onSurface, style = MaterialTheme.typography.labelMedium, maxLines = 1, modifier = Modifier.weight(1f))
+        Box(Modifier.width(1.dp).height(22.dp).background(colors.outlineVariant))
+        Text("♜  ${results.size} carregados", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.85f), maxLines = 1)
       }
     if (loading && results.isEmpty()) {
       Column(modifier = Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -305,17 +307,17 @@ fun StoreScreen() {
         items(visibleGames, key = { game -> game.archiveFileName?.let { "${game.identifier}:$it" } ?: "${game.identifier}:${game.title}" }) { game ->
           Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF0B120E)),
-            border = BorderStroke(1.dp, Color(0xFF31543A)),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
+            border = BorderStroke(1.dp, colors.outlineVariant),
           ) {
             Row(modifier = Modifier.padding(7.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.Top) {
               ArchiveGameCover(game = game, onClick = { detailsGame = game }, modifier = Modifier.weight(0.82f).height(148.dp))
               Column(modifier = Modifier.weight(1.18f).height(148.dp), verticalArrangement = Arrangement.SpaceBetween) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  Text(game.title, style = MaterialTheme.typography.titleSmall, color = Color(0xFFF0F7F1), maxLines = 2, minLines = 2)
-                  Text(game.genre + (game.year?.let { " · $it" } ?: ""), style = MaterialTheme.typography.labelMedium, color = Color(0xFFAAB5AD), maxLines = 1)
-                  Text("● ${game.region}", style = MaterialTheme.typography.labelSmall, color = Color(0xFF39FF14), maxLines = 2)
+                  Text(game.title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, maxLines = 2, minLines = 2)
+                  Text(game.genre + (game.year?.let { " · $it" } ?: ""), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, maxLines = 1)
+                  Text("● ${game.region}", style = MaterialTheme.typography.labelSmall, color = HakuXGreen, maxLines = 2)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                   TextButton(modifier = Modifier.weight(0.85f), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 1.dp, vertical = 0.dp), onClick = {
@@ -323,12 +325,12 @@ fun StoreScreen() {
                     toggleFavorite(favoriteKey)
                   }) {
                     val favoriteKey = game.archiveFileName?.let { "${game.identifier}:$it" } ?: game.identifier
-                    Text(if (favoriteKey in favorites) "♥" else "♡", color = if (favoriteKey in favorites) Color(0xFFFF5252) else Color(0xFFE8F5E9), style = MaterialTheme.typography.titleMedium)
+                    Text(if (favoriteKey in favorites) "♥" else "♡", color = if (favoriteKey in favorites) Color(0xFFFF5252) else colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
                   }
                   Button(
                     modifier = Modifier.weight(1.5f).height(34.dp),
                     shape = RoundedCornerShape(20.dp),
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF39FF14), contentColor = Color(0xFF061006)),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 3.dp),
                     onClick = { uriHandler.openUri(game.detailsUrl) },
                   ) { Text("ⓘ Info", style = MaterialTheme.typography.labelMedium) }
@@ -338,7 +340,7 @@ fun StoreScreen() {
             Button(
               modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp).height(36.dp),
               shape = RoundedCornerShape(20.dp),
-              colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF39FF14), contentColor = Color(0xFF061006)),
+              colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
               enabled = checkingId == null && !loading,
               onClick = {
                 scope.launch {
@@ -375,16 +377,16 @@ fun StoreScreen() {
     } else if (selectedStoreTab == "minerva") {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("MiNERVA Archive · Xbox", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Color.White)
-        TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar", color = Color(0xFF39FF14)) }
+        TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar", color = HakuXGreen) }
       }
       MinervaArchiveStoreScreen(onOpenDownloads = { selectedStoreTab = "torrents" })
     } else if (selectedStoreTab == "vimm") {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
           Text("Vimm's Lair · Xbox Vault", style = MaterialTheme.typography.titleLarge, color = Color.White)
-          Text("Catálogo oficial aberto dentro da Loja HakuX", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB9C5BC))
+          Text("Catálogo oficial aberto dentro da Loja HakuX", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
-        TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar", color = Color(0xFF39FF14)) }
+        TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar", color = HakuXGreen) }
       }
       VimmXboxNativeCatalog()
     } else if (selectedStoreTab == "torrents") {
@@ -392,7 +394,7 @@ fun StoreScreen() {
     } else {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Importar por link", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Color.White)
-        TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar ao catálogo", color = Color(0xFF39FF14)) }
+        TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar ao catálogo", color = HakuXGreen) }
       }
       CustomLinkBrowser(
         url = customUrl,
