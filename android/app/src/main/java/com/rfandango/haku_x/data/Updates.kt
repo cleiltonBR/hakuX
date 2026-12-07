@@ -78,7 +78,7 @@ object Updates {
       when (conn.responseCode) {
         HttpURLConnection.HTTP_OK -> Unit
         HttpURLConnection.HTTP_NOT_FOUND -> return@withContext null    // no release yet
-        else -> throw IOException("GitHub answered ${conn.responseCode}")
+        else -> throw IOException("O GitHub respondeu ${conn.responseCode}")
       }
       val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
       val version = json.getString("tag_name").trim().removePrefix("v").removePrefix("V")
@@ -137,7 +137,7 @@ object Updates {
       val part = File(dir, apk.name + ".part")
       val conn = open(release.apkUrl)
       try {
-        if (conn.responseCode != HttpURLConnection.HTTP_OK) throw IOException("the download answered ${conn.responseCode}")
+        if (conn.responseCode != HttpURLConnection.HTTP_OK) throw IOException("o download respondeu ${conn.responseCode}")
         val total = conn.contentLengthLong.takeIf { it > 0 } ?: release.apkSize
         var done = 0L
         conn.inputStream.use { input ->
@@ -153,11 +153,11 @@ object Updates {
             }
           }
         }
-        if (total > 0 && done != total) throw IOException("the download stopped at $done of $total bytes")
+        if (total > 0 && done != total) throw IOException("o download parou em $done de $total bytes")
       } finally {
         conn.disconnect()
       }
-      if (!part.renameTo(apk)) throw IOException("can't keep the download")
+      if (!part.renameTo(apk)) throw IOException("não foi possível guardar o download")
       verify(context, apk)
       apk
     }
@@ -166,13 +166,13 @@ object Updates {
   private fun verify(context: Context, apk: File) {
     val pm = context.packageManager
     val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else 0
-    val info = pm.getPackageArchiveInfo(apk.path, flags) ?: throw IOException("the download isn't an app")
-    if (info.packageName != RELEASE_PACKAGE) throw IOException("the download is ${info.packageName}, not hakuX")
+    val info = pm.getPackageArchiveInfo(apk.path, flags) ?: throw IOException("o download não é um aplicativo")
+    if (info.packageName != RELEASE_PACKAGE) throw IOException("o download é ${info.packageName}, não hakuX")
     if (context.packageName == RELEASE_PACKAGE) {
       val ours = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
         .signingInfo?.apkContentsSigners.orEmpty().map { it.toCharsString() }.toSet()
       val theirs = info.signingInfo?.apkContentsSigners.orEmpty().map { it.toCharsString() }.toSet()
-      if (ours.isEmpty() || ours != theirs) throw IOException("the download isn't signed as this app")
+      if (ours.isEmpty() || ours != theirs) throw IOException("o download não está assinado como este aplicativo")
     }
   }
 

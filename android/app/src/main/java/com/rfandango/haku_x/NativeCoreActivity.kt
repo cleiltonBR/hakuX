@@ -17,6 +17,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.hardware.input.InputManager
 import android.net.Uri
@@ -544,6 +545,8 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
   private fun showMenuDialog(
     b: AlertDialog.Builder,
     beforeShow: ((AlertDialog) -> Unit)? = null,
+    /** Translucent like the quick menu's panels (the game shows faintly through): the window itself is transparent and the content view carries the panel background. */
+    translucent: Boolean = false,
   ): AlertDialog {
     menuDialogs++
     syncPause()
@@ -556,15 +559,20 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     val dialog = b.create()
     beforeShow?.invoke(dialog)
     dialog.show()
-    dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
-      setColor(Color.rgb(15, 18, 16))
-      cornerRadius = dp(18).toFloat()
-      setStroke(dp(1), Color.rgb(48, 112, 58))
-    })
+    if (translucent) {
+      dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+      dialog.window?.attributes = dialog.window?.attributes?.apply { dimAmount = 0.35f }
+    } else {
+      dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
+        setColor(Color.rgb(15, 18, 16))
+        cornerRadius = dp(18).toFloat()
+        setStroke(dp(1), Color.rgb(48, 112, 58))
+      })
+    }
     val alertTitleId = resources.getIdentifier("alertTitle", "id", "android")
     if (alertTitleId != 0) dialog.findViewById<TextView>(alertTitleId)?.setTextColor(Color.WHITE)
     dialog.findViewById<TextView>(android.R.id.message)?.setTextColor(Color.rgb(190, 200, 192))
-    dialog.listView?.setBackgroundColor(Color.rgb(4, 9, 6))
+    if (!translucent) dialog.listView?.setBackgroundColor(Color.rgb(4, 9, 6))
     listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)
       .forEach { which -> dialog.getButton(which)?.setTextColor(Color.rgb(57, 255, 20)) }
     return dialog
@@ -578,6 +586,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       discUri?.toString() ?: intent.getStringExtra(EXTRA_DVD_URI),
       ::showMenuDialog,
       ::captureFrame,
+      showSlotsDialog = { b -> showMenuDialog(b, translucent = true) },
     )
   }
 
@@ -1730,7 +1739,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
    * (the quick menu is Views, not Compose): the same silver ball with a
    * green X the Compose XboxSphere draws, so no raster asset is needed.
    */
-  private class XboxSphereView(context: Context) : View(context) {
+  internal class XboxSphereView(context: Context) : View(context) {
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ballPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1788,9 +1797,9 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
    * power, layers, sparkle, trash, check — and the "LSFG" text, which the
    * image shows as text, not an icon.
    */
-  private enum class MenuIconKind { CHIP, DIAMOND, GEAR, GEAR_PLUS, INFO, MONITOR, DOWNLOAD, UP_ARROW, CUBE, POWER, LAYERS, SPARKLE, TRASH, CHECK, TEXT_LSFG }
+  internal enum class MenuIconKind { CHIP, DIAMOND, GEAR, GEAR_PLUS, INFO, MONITOR, DOWNLOAD, UP_ARROW, CUBE, POWER, LAYERS, SPARKLE, TRASH, CHECK, TEXT_LSFG }
 
-  private class MenuIconView(context: Context, kind: MenuIconKind, color: Int = Color.rgb(155, 230, 154)) : View(context) {
+  internal class MenuIconView(context: Context, kind: MenuIconKind, color: Int = Color.rgb(155, 230, 154)) : View(context) {
     var kind: MenuIconKind = kind
       set(value) { field = value; invalidate() }
 

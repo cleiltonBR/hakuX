@@ -65,10 +65,10 @@ object Fatx {
       val sb = ByteArray(16)
       read(0, sb)
       val b = ByteBuffer.wrap(sb).order(ByteOrder.LITTLE_ENDIAN)
-      require(b.getInt(0) == MAGIC) { "not a FATX file system" }
+      require(b.getInt(0) == MAGIC) { "não é um sistema de arquivos FATX" }
       volumeId = b.getInt(4)
       val spc = b.getInt(8)
-      require(spc in 1..1024 && spc and (spc - 1) == 0) { "bad cluster size ($spc sectors)" }
+      require(spc in 1..1024 && spc and (spc - 1) == 0) { "tamanho de cluster inválido ($spc setores)" }
       root = b.getInt(12).toLong() and 0xFFFFFFFFL
       layout = Layout(partitionSize, spc)
       val f = ByteArray(layout.fatSize.toInt())
@@ -175,7 +175,7 @@ object Fatx {
       alloc(rootNode)
       usedClusters = next - 1
       require(usedClusters <= layout.dataClusters) {
-        "the files need ${usedClusters * layout.clusterSize shr 20} MiB, the partition holds " +
+        "os arquivos precisam de ${usedClusters * layout.clusterSize shr 20} MiB, a partição tem " +
           "${layout.dataClusters * layout.clusterSize shr 20} MiB"
       }
     }

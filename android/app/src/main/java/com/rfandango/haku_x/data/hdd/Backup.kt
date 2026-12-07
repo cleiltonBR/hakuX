@@ -126,8 +126,8 @@ object Backup {
         while (true) {
           val e = z.nextEntry ?: break
           if (info == null) {
-            if (e.name != MARKER) throw IOException("not a hakuX backup")
-            info = parse(z).also { if (it.kind != "backup") throw IOException("not a hakuX backup") }
+            if (e.name != MARKER) throw IOException("não é um backup do hakuX")
+            info = parse(z).also { if (it.kind != "backup") throw IOException("não é um backup do hakuX") }
             continue
           }
           val name = e.name.replace('\\', '/').trimEnd('/')
@@ -156,7 +156,7 @@ object Backup {
           }
         }
       }
-      val i = info ?: throw IOException("not a hakuX backup")
+      val i = info ?: throw IOException("não é um backup do hakuX")
       for ((d, t) in dirTimes.asReversed()) d.setLastModified(t)
 
       swap(File(native, "hdd"), File(tmp, "hdd").apply { mkdirs() }) { old, cur ->
@@ -173,10 +173,10 @@ object Backup {
   private fun swap(cur: File, new: File, keep: (old: File, cur: File) -> Unit = { _, _ -> }) {
     val old = File(cur.parentFile, ".restore-old-${cur.name}")
     old.deleteRecursively()
-    if (cur.exists() && !cur.renameTo(old)) throw IOException("can't move ${cur.name} aside")
+    if (cur.exists() && !cur.renameTo(old)) throw IOException("não foi possível afastar ${cur.name}")
     if (!new.renameTo(cur)) {
       old.renameTo(cur)
-      throw IOException("can't put the restored ${cur.name} in place")
+      throw IOException("não foi possível colocar ${cur.name} restaurado no lugar")
     }
     if (old.exists()) keep(old, cur)
     old.deleteRecursively()

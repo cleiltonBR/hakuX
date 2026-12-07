@@ -58,8 +58,8 @@ class ConsoleFiles(private val context: Context) {
     val tmp = File(dir, "${k.file}.tmp")
     try {
       val n = input.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
-      if (n !in k.sizes) throw IOException("not a ${k.name} dump ($n bytes)")
-      if (!tmp.renameTo(file(k))) throw IOException("can't keep ${k.file}")
+      if (n !in k.sizes) throw IOException("não é um dump de ${k.name} ($n bytes)")
+      if (!tmp.renameTo(file(k))) throw IOException("não foi possível guardar ${k.file}")
     } finally {
       tmp.delete()
     }

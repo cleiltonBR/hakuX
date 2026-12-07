@@ -333,7 +333,7 @@ fun StoreScreen() {
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 3.dp),
                     onClick = { uriHandler.openUri(game.detailsUrl) },
-                  ) { Text("ⓘ Info", style = MaterialTheme.typography.labelMedium) }
+                  ) { Text("ⓘ Detalhes", style = MaterialTheme.typography.labelMedium) }
                 }
               }
             }

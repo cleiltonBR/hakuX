@@ -151,7 +151,7 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit, onPla
           .border(1.dp, Color(0xFF344A35), RoundedCornerShape(20.dp))
           .padding(20.dp),
       ) {
-        Text("PER-GAME PROFILE  /  HAKUX", style = MaterialTheme.typography.labelSmall, color = Color(0xFF8BD889), letterSpacing = 1.1.sp)
+        Text("PERFIL POR JOGO  /  HAKUX", style = MaterialTheme.typography.labelSmall, color = Color(0xFF8BD889), letterSpacing = 1.1.sp)
         Text(title, style = MaterialTheme.typography.headlineSmall, color = Color.White, modifier = Modifier.padding(top = 10.dp), maxLines = 2)
         Text("Configurações individuais deste jogo", style = MaterialTheme.typography.bodySmall, color = Color(0xFFBEC8BE), modifier = Modifier.padding(top = 6.dp))
         if (onPlay != null) {

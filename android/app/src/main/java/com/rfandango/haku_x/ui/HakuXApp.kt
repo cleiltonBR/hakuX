@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -344,7 +345,7 @@ fun HakuXApp(
             Spacer(Modifier.width(12.dp))
             Column {
               Text("HakuX FSR", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-              Text("Xbox Classic Emulator", style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA5B1))
+              Text("Emulador de Xbox Clássico", style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA5B1))
             }
           }
           Text("Build 420 SGSR2 · versão ${BuildConfig.VERSION_NAME}")
@@ -379,7 +380,10 @@ private data class SidebarItem(
  */
 @Composable
 private fun BluishBottomBar(items: List<BottomNavItem>) {
-  Column(Modifier.fillMaxWidth().background(BluishNavBackground)) {
+  // The bar sits ABOVE the Android system navigation buttons, never over
+  // them: the app is edge-to-edge, so the system navigation-bar inset is
+  // applied here (the Scaffold's bottomBar slot does not add it).
+  Column(Modifier.fillMaxWidth().background(BluishNavBackground).navigationBarsPadding()) {
     Box(
       Modifier.fillMaxWidth().height(2.dp).background(
         Brush.horizontalGradient(
@@ -418,6 +422,7 @@ private fun BluishSidebar(
   Column(
     Modifier.fillMaxHeight().width(208.dp).background(BluishNavBackground)
       .border(width = 1.dp, color = BluishNavBorder)
+      .navigationBarsPadding()
       .padding(vertical = 12.dp),
   ) {
     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -425,7 +430,7 @@ private fun BluishSidebar(
       Spacer(Modifier.width(10.dp))
       Column {
         Text("HakuX", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
-        Text("Xbox Classic Emulator", fontSize = 10.sp, color = Color(0xFF9AA5B1))
+        Text("Emulador de Xbox Clássico", fontSize = 10.sp, color = Color(0xFF9AA5B1))
       }
     }
     Spacer(Modifier.height(16.dp))

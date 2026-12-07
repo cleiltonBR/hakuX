@@ -40,7 +40,7 @@ object Dashboard {
         }
       }
     }
-    val base = prefix ?: throw IOException("no $XBE in this zip: not the dashboard's files")
+    val base = prefix ?: throw IOException("nenhum $XBE neste zip: não são os arquivos do dashboard")
     val total = entries.filter { it.first.startsWith(base, ignoreCase = true) }.sumOf { it.second }.coerceAtLeast(1)
     val c = cDrive(root).apply { mkdirs() }
     var files = 0

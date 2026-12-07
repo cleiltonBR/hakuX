@@ -174,7 +174,7 @@ object SaveArchive {
       }
       val path = if (p.dir) p.rest else p.rest.dropLast(1)
       for (seg in path) dir = child(dir, seg)
-      require((dir.canonicalPath + File.separator).startsWith(root)) { "${en.name}: outside E:" }
+      require((dir.canonicalPath + File.separator).startsWith(root)) { "${en.name}: fora de E:" }
       dir.mkdirs()
       if (p.dir) {
         if (en.time != -1L) dirTimes[dir] = en.time

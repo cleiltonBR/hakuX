@@ -187,7 +187,7 @@ fun LibraryScreen(
         Spacer(Modifier.width(10.dp))
         Column {
           Text("HakuX", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White)
-          Text("Xbox Classic Emulator", style = MaterialTheme.typography.labelSmall, color = Color(0xFF9BFF91))
+          Text("Emulador de Xbox Clássico", style = MaterialTheme.typography.labelSmall, color = Color(0xFF9BFF91))
         }
         Spacer(Modifier.weight(1f))
         if (!screenLandscape) {

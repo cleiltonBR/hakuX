@@ -59,18 +59,18 @@ object XisoConverter {
   ): Result {
     val resolver = context.contentResolver
     val parent = parentOf(context, folder, game.relativePath)
-      ?: return Result.Failed("Can't open the game's folder")
+      ?: return Result.Failed("Não foi possível abrir a pasta do jogo")
     val fileName = game.relativePath.substringAfterLast('/')
     val name = outputName(fileName)
-    if (parent.findFile(name) != null) return Result.Failed("$name already exists")
+    if (parent.findFile(name) != null) return Result.Failed("$name já existe")
 
     var out: DocumentFile? = null
     try {
-      val input = resolver.openFileDescriptor(game.uri, "r") ?: throw IOException("Can't read ${game.relativePath}")
+      val input = resolver.openFileDescriptor(game.uri, "r") ?: throw IOException("Não foi possível ler ${game.relativePath}")
       input.use { pfd ->
         FileInputStream(pfd.fileDescriptor).use { fis ->
           val src = fis.channel
-          val partition = XboxDisc.partitionOf(src) ?: throw IOException("Not an Xbox disc image")
+          val partition = XboxDisc.partitionOf(src) ?: throw IOException("Não é uma imagem de disco Xbox")
           val vd = readAt(src, partition + VOLUME + MAGIC.length, 16)
           val root = Entry(ByteArray(0), ATTR_DIR, 0, 0, null)
           root.children = readDir(src, partition, vd.getInt(0).toLong() and MASK, vd.getInt(4).toLong() and MASK, 0)
@@ -78,9 +78,9 @@ object XisoConverter {
           layout(root)
           val total = totalBytes(root)
 
-          val created = parent.createFile("application/octet-stream", name) ?: throw IOException("Can't create $name")
+          val created = parent.createFile("application/octet-stream", name) ?: throw IOException("Não foi possível criar $name")
           out = created
-          val output = resolver.openFileDescriptor(created.uri, "w") ?: throw IOException("Can't write $name")
+          val output = resolver.openFileDescriptor(created.uri, "w") ?: throw IOException("Não foi possível gravar $name")
           output.use { opfd ->
             FileOutputStream(opfd.fileDescriptor).use { fos ->
               val w = Writer(fos.channel)
@@ -243,7 +243,7 @@ object XisoConverter {
     var at = pos
     while (buf.hasRemaining()) {
       val got = ch.read(buf, at)
-      if (got <= 0) throw IOException("The image ends early")
+      if (got <= 0) throw IOException("A imagem termina antes do esperado")
       at += got
     }
     buf.flip()
@@ -253,7 +253,7 @@ object XisoConverter {
   /** A directory table's entries, walking its tree (an all-0xFF table is empty). */
   private fun readDir(ch: FileChannel, partition: Long, sector: Long, size: Long, depth: Int): List<Entry> {
     if (size == 0L) return emptyList()
-    if (depth > 64 || size > 64L shl 20) throw IOException("Directory tree too deep or too large")
+    if (depth > 64 || size > 64L shl 20) throw IOException("Árvore de diretórios profunda ou grande demais")
     val t = readAt(ch, partition + sector * SECTOR, size.toInt())
     val out = ArrayList<Entry>()
     val seen = HashSet<Int>()
@@ -370,7 +370,7 @@ object XisoConverter {
     fun zeros(n: Long) = fill(n, 0)
 
     fun seekTo(pos: Long) {
-      check(pos >= position) { "layout out of order at $position, wanted $pos" }
+      check(pos >= position) { "layout fora de ordem em $position, esperado $pos" }
       zeros(pos - position)
     }
 
@@ -383,7 +383,7 @@ object XisoConverter {
         buf.limit(minOf(left, buf.capacity().toLong()).toInt())
         while (buf.hasRemaining()) {
           val got = src.read(buf, at + buf.position())
-          if (got <= 0) throw IOException("The image ends early")
+          if (got <= 0) throw IOException("A imagem termina antes do esperado")
         }
         buf.flip()
         val k = buf.remaining()

@@ -74,7 +74,7 @@ class HddStore(context: Context) {
   }
 
   fun delete(dir: File) {
-    require(dir.canonicalPath.startsWith(native.canonicalPath + File.separator)) { "outside the native core's storage" }
+    require(dir.canonicalPath.startsWith(native.canonicalPath + File.separator)) { "fora do armazenamento do núcleo nativo" }
     dir.deleteRecursively()
   }
 

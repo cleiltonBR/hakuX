@@ -61,7 +61,7 @@ object Insignia {
       c.disconnect()
       at = URL(URL(at), next).toString()
     }
-    throw IOException("too many redirects")
+    throw IOException("redirecionamentos demais")
   }
 
   /** The Setup Assistant from its release into setupFile; progress: bytes done of total (0: not known). */
@@ -76,7 +76,7 @@ object Insignia {
       throw e
     }
     try {
-      if (c.responseCode != HttpURLConnection.HTTP_OK) throw IOException("GitHub answered ${c.responseCode}")
+      if (c.responseCode != HttpURLConnection.HTTP_OK) throw IOException("O GitHub respondeu ${c.responseCode}")
       val total = c.contentLengthLong.coerceAtLeast(0)
       var done = 0L
       c.inputStream.use { input ->
@@ -96,9 +96,9 @@ object Insignia {
     }
     if (!isXboxDisc(part)) {
       part.delete()
-      throw IOException("the download isn't an Xbox disc image")
+      throw IOException("o download não é uma imagem de disco Xbox")
     }
-    if (!part.renameTo(dest)) throw IOException("can't keep the download")
+    if (!part.renameTo(dest)) throw IOException("não foi possível guardar o download")
   }
 
   /** An XISO: the XDVDFS volume descriptor at 64 KiB. */

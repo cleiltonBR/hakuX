@@ -106,20 +106,20 @@ object Qcow2 {
     init {
       val h = ByteBuffer.allocate(104).order(ByteOrder.BIG_ENDIAN)
       ch.read(h, 0)
-      require(h.getInt(0) == MAGIC) { "not a qcow2 image" }
+      require(h.getInt(0) == MAGIC) { "não é uma imagem qcow2" }
       val version = h.getInt(4)
-      if (version !in 2..3) throw IOException("qcow2 version $version isn't supported")
-      if (h.getLong(8) != 0L) throw IOException("this qcow2 image depends on a backing file; convert it to a standalone image first")
+      if (version !in 2..3) throw IOException("versão $version do qcow2 não é suportada")
+      if (h.getLong(8) != 0L) throw IOException("esta imagem qcow2 depende de um arquivo de base; converta-a para uma imagem independente primeiro")
       clusterBits = h.getInt(20)
-      if (clusterBits !in 9..21) throw IOException("bad qcow2 cluster size")
+      if (clusterBits !in 9..21) throw IOException("tamanho de cluster qcow2 inválido")
       clusterSize = 1 shl clusterBits
       size = h.getLong(24)
-      if (h.getInt(32) != 0) throw IOException("encrypted qcow2 images aren't supported")
+      if (h.getInt(32) != 0) throw IOException("imagens qcow2 criptografadas não são suportadas")
       val l1Size = h.getInt(36)
       val l1Off = h.getLong(40)
       if (version == 3) {
         val incompat = h.getLong(72)
-        if (incompat and 0x6L != 0L) throw IOException("this qcow2 image uses an external data file or zstd compression")
+        if (incompat and 0x6L != 0L) throw IOException("esta imagem qcow2 usa um arquivo de dados externo ou compressão zstd")
       }
       l2Bits = clusterBits - 3
       val t = ByteBuffer.allocate(l1Size * 8).order(ByteOrder.BIG_ENDIAN)
@@ -131,7 +131,7 @@ object Qcow2 {
       var o = at
       while (b.hasRemaining()) {
         val n = ch.read(b, o)
-        if (n <= 0) throw IOException("qcow2 image cut short")
+        if (n <= 0) throw IOException("imagem qcow2 incompleta")
         o += n
       }
       b.flip()

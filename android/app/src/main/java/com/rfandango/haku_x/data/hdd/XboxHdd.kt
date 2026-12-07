@@ -65,7 +65,7 @@ object XboxHdd {
    */
   fun import(image: DiskImage, root: File, progress: Progress): Result {
     if (image.size < SIZE) {
-      throw IOException("not an Xbox hard disk image: ${image.size shr 20} MiB, an Xbox disk has ${SIZE shr 20} MiB")
+      throw IOException("não é uma imagem de disco rígido Xbox: ${image.size shr 20} MiB, um disco Xbox tem ${SIZE shr 20} MiB")
     }
     val readers = HashMap<Int, Fatx.Reader>()
     for (p in PARTS) {
@@ -74,7 +74,7 @@ object XboxHdd {
       if (r != null) readers[p.index] = r
     }
     if (readers[1] == null) {
-      throw IOException("no FATX data partition (E:) in this image: not an Xbox hard disk, or a locked one")
+      throw IOException("nenhuma partição de dados FATX (E:) nesta imagem: não é um disco rígido Xbox ou está bloqueado")
     }
     // what there is to copy, for the progress
     var total = 0L

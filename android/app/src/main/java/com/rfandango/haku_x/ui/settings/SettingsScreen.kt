@@ -649,7 +649,7 @@ fun SettingsScreen(
         supportingContent = { Text(customTexturesFolder?.let { Storage.folderLabel(context, it) } ?: "Nenhuma pasta selecionada") },
         modifier = Modifier.clickable { pickCustomTexturesFolder.launch(customTexturesFolder) },
       )
-      Section("FRAME GENERATION")
+      Section("GERAÇÃO DE QUADROS")
       ListItem(
         headlineContent = { Text("Lossless Scaling · Frame Generation") },
         supportingContent = {

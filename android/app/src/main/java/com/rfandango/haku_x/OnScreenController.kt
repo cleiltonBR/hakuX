@@ -338,7 +338,7 @@ class OnScreenController @JvmOverloads constructor(
     editPaint.textAlign = Paint.Align.CENTER
     editPaint.color = Color.WHITE
     editPaint.setShadowLayer(3f * density, 0f, 1f * density, Color.BLACK)
-    val title = if (s.visible) s.id.title else "${s.id.title} (hidden)"
+    val title = if (s.visible) s.id.title else "${s.id.title} (oculto)"
     val ty = if (box.top - 8f * density > 20f * density) box.top - 8f * density else box.bottom + 22f * density
     canvas.drawText(title, s.cx, ty, editPaint)
     editPaint.clearShadowLayer()
