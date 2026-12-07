@@ -673,13 +673,17 @@ int hle_draw_init(void)
             return -1;
         }
     }
-    /* set 1: vertex-program constants, a dynamic window on the arena */
-    VkDescriptorSetLayoutBinding cb = { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1,
-                                        VK_SHADER_STAGE_VERTEX_BIT, NULL };
+    /* set 1: vertex-program constants, a dynamic window on the arena;
+     * binding 1: the carried oFog (vsh.c, xemu v0.8.139 PR #3088), 16 bytes
+     * per programmable draw, same buffer */
+    VkDescriptorSetLayoutBinding cb[2] = {
+        { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL },
+        { 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL },
+    };
     VkDescriptorSetLayoutCreateInfo cci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 1, .pBindings = &cb };
-    VkDescriptorPoolSize cps = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 };
+        .bindingCount = 2, .pBindings = cb };
+    VkDescriptorPoolSize cps = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4 };
     VkDescriptorPoolCreateInfo cpi = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 2,
         .poolSizeCount = 1, .pPoolSizes = &cps };
@@ -696,14 +700,20 @@ int hle_draw_init(void)
     }
     VkDescriptorBufferInfo cbi[2] = { { g_harena.buf, 0, HLE_CONST_BYTES },
                                       { g_harena.buf, 0, HLE_FFU_COUNT * 16 } };
-    VkWriteDescriptorSet cw[2];
+    /* binding 1 (both sets): the carried oFog, 16 bytes at the draw's offset */
+    VkDescriptorBufferInfo cfi = { g_harena.buf, 0, 16 };
+    VkWriteDescriptorSet cw[4];
     for (unsigned i = 0; i < 2; i++) {
-        cw[i] = (VkWriteDescriptorSet){
+        cw[2 * i] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = i ? g_dr.fset : g_dr.cset,
             .dstBinding = 0, .descriptorCount = 1,
             .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .pBufferInfo = &cbi[i] };
+        cw[2 * i + 1] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = i ? g_dr.fset : g_dr.cset,
+            .dstBinding = 1, .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .pBufferInfo = &cfi };
     }
-    T.vkUpdateDescriptorSets(g_hvk.dev, 2, cw, 0, NULL);
+    T.vkUpdateDescriptorSets(g_hvk.dev, 4, cw, 0, NULL);
     /* HLE_PUSH_GLSL's std430 offsets */
     HLE_BUILD_BUG_ON(offsetof(HleFfPush, bump3) != 72 || offsetof(HleFfPush, tex) != 80 ||
                       offsetof(HleFfPush, bumpl) != 100 || offsetof(HleFfPush, alpha_ref) != 112 ||
@@ -3201,6 +3211,7 @@ static struct {
     VkDescriptorSet set0;               /* caps.bindless off: the draw's own (fixed_bind) */
     VkDescriptorSet set1;
     uint32_t set1_off;
+    uint32_t set1_fog;              /* set 1 binding 1's dynamic offset (the carried oFog) */
     VkViewport vp;
     VkRect2D sc;
     HleFfPush pc;
@@ -3939,10 +3950,19 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     if (prog || ff_ubo) {
         VkDescriptorSet s1 = prog ? g_dr.cset : g_dr.fset;
         uint32_t off = prog ? c->consts_off : c->ff_ubo;
+        /* binding 1 (the carried oFog): a programmable draw's own offset,
+         * 0 for a fixed-function draw (its vertex shader declares no
+         * binding 1, the offset is only range-checked) */
+        uint32_t fog = prog && c->fog_off != HLE_DRAW_NO_UBO ? c->fog_off : 0;
         bool ch = REC_CHANGED(set1, s1);
-        if (REC_CHANGED(set1_off, off) || ch) {
+        /* both REC_CHANGED calls run: each records its value (|| would
+         * short-circuit the second once the first is true) */
+        bool off_ch = REC_CHANGED(set1_off, off);
+        bool fog_ch = REC_CHANGED(set1_fog, fog);
+        if (off_ch || fog_ch || ch) {
+            const uint32_t offs[2] = { off, fog };
             T.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dr.layout, 1, 1,
-                                      &s1, 1, &off);
+                                      &s1, 2, offs);
             g_dr.emits[EM_SET1]++;
         }
     }

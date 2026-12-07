@@ -224,6 +224,11 @@ static struct {
     uint32_t pload, cload;
     uint32_t consts[HLE_VSH_CONSTANTS][4];
     uint32_t xdata[4];                  /* SET_TRANSFORM_DATA: the next state program's v0 */
+    /* the vertex program's oFog, carried from draw to draw (xemu v0.8.139,
+     * PR #3088): the first vertex of a programmable draw replays its
+     * program on the CPU (hle_vsh_carryover_update) and leaves its oFog
+     * here for the next draw's vertex shader (vsh.c's carryFog) */
+    float carry_fog[4];
     /* the last program draw's constant block (constants and current
      * attributes), reused while neither changed and the submission it was
      * tagged for is still the one being gathered */
@@ -374,6 +379,8 @@ bool hle_pbd_start(void)
     for (unsigned a = 0; a < ATTRS; a++) {
         g_pd.cur[a][3] = 1.0f;
     }
+    g_pd.carry_fog[0] = g_pd.carry_fog[1] = g_pd.carry_fog[2] = 0.0f;
+    g_pd.carry_fog[3] = 1.0f;
     if (!hle_back_running() && hle_back_start() != 0) {
         hle_log("hakuX-hle-pb", "no back end: push-buffer mode draws nothing");
         return false;
@@ -3199,6 +3206,20 @@ static void emit(HleCmdDraw *d)
     uint32_t zf = (R(NV097_SET_SURFACE_FORMAT) >> 4) & 0xF;
     d->vsh = ff ? ff_program() : program();
     d->consts_off = c_off;
+    d->fog_off = HLE_DRAW_NO_UBO;
+    if (!ff) {
+        /* the carried oFog for this draw's vertex shader: 16 bytes in the
+         * arena, 256-aligned (a dynamic uniform offset must be
+         * minUniformBufferOffsetAlignment-aligned) */
+        uint8_t *fb;
+        uint32_t f_off = arena(16, &fb);
+        if (f_off == HLE_ARENA_FULL) {
+            skip(SK_EMIT_ARENA);
+            return;
+        }
+        memcpy(fb, g_pd.carry_fog, sizeof(g_pd.carry_fog));
+        d->fog_off = f_off;
+    }
     /* the integer formats' 2^-n, the shaders adding the rest (HLE_ZNORM_GLSL);
      * a float format's own (zfloat_scale) */
     d->zscale = (R(NV097_SET_CONTROL0) & 0x1000u) ? zfloat_scale(zf == 2) : zf == 1 ? 1.0f / 65536.0f
@@ -3210,6 +3231,12 @@ static void emit(HleCmdDraw *d)
     hle_fe_commit();
     g_pd.draws++;
     g_pd.ff += ff;
+    /* the oFog this draw's program leaves, for the next draw's vertex
+     * shader (xemu v0.8.139, PR #3088): only in vertex-program mode, and
+     * only for a draw that drew something */
+    if (!ff && d->count > 0) {
+        hle_vsh_carryover_update(R(NV097_SET_TRANSFORM_PROGRAM_START));
+    }
     /* a submit boundary every 4 ms of draws (checked every 256): a title
      * that flips rarely, or not through FLIP_INCREMENT_WRITE, would grow one
      * submission without end (Riddick's lost the device). A visibility test
@@ -3797,6 +3824,103 @@ static int xf_slot(uint32_t m, unsigned *comp)
     const uint32_t i = (m - base) >> 2;
     *comp = i & 3;
     return (int)(row0 + (i >> 2));
+}
+
+/* The vertex program's oFog, carried to the next draw (xemu v0.8.139,
+ * PR #3088): after a programmable draw, run its program on the CPU with
+ * the current attribute values (g_pd.cur: the last vertex's, as xemu's
+ * inline values) and the constants, and keep the resulting oFog. The
+ * hardware keeps the register between draws; without this, a program that
+ * writes no oFog fogged with 0 (or not at all), and FIFA 2004/2005's
+ * menus came out black.
+ *
+ * A program that writes no oFog needs no run (the carried value stands),
+ * and two shapes the pinned emulator (nv2a_vsh_cpu 561fe80) cannot run
+ * are skipped instead of forced, leaving the fog as it was — no worse
+ * than today:
+ * - a TEMPORARY output R12: the emulator asserts on it (and in a release
+ *   build would write past its 12 temp registers into the context);
+ *   the hardware aliases R12 to oPos, which the parser (not the
+ *   emulator) handles;
+ * - an oFog write whose mask has no X: the old emulator leaves oFog.x
+ *   alone, while the GPU (and vsh.c's out_write) puts the most
+ *   significant masked component there.
+ * Runs once per programmable draw that writes oFog, at most: the parse
+ * (and the verdict above) is cached per program start, keyed by the
+ * program memory's hash. */
+static void hle_vsh_carryover_update(uint32_t start)
+{
+    static struct {
+        Nv2aVshProgram prog;
+        uint64_t hash;                  /* its slots' (as launch_state_program's) */
+        uint32_t nslots;
+        bool parsed, ok, skip;
+    } cache[HLE_VSH_MAX_SLOTS];
+    if (start >= HLE_VSH_MAX_SLOTS) {
+        return;
+    }
+    uint32_t n = 0;
+    while (start + n < HLE_VSH_MAX_SLOTS && !(g_pd.pmem[start + n++][3] & 1)) {
+    }
+    const uint64_t h = XXH3_64bits(g_pd.pmem[start], 16 * n);
+    typeof(cache[0]) *c = &cache[start];
+    if (!c->parsed || c->hash != h) {
+        if (c->ok) {
+            nv2a_vsh_program_destroy(&c->prog);
+        }
+        c->ok = nv2a_vsh_parse_program(&c->prog, g_pd.pmem[start], n) == NV2AVPR_SUCCESS;
+        c->parsed = true;
+        c->hash = h;
+        c->nslots = n;
+        c->skip = !c->ok;
+        if (c->ok) {
+            bool writes_fog = false;
+            for (uint32_t s = 0; s < c->nslots; s++) {
+                const Nv2aVshOperation *ops[2] = { &c->prog.steps[s].mac, &c->prog.steps[s].ilu };
+                for (unsigned k = 0; k < 2; k++) {
+                    for (unsigned o = 0; o < 2; o++) {
+                        const Nv2aVshOutput *out = &ops[k]->outputs[o];
+                        if (out->type == NV2ART_TEMPORARY && out->index == 12) {
+                            c->skip = true;
+                        }
+                        if (out->type == NV2ART_OUTPUT && out->index == NV2AOR_FOG_COORD) {
+                            if (out->writemask & NV2AWM_X) {
+                                writes_fog = true;
+                            } else {
+                                c->skip = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!writes_fog) {
+                c->skip = true;         /* nothing to carry: the value stands */
+            }
+        }
+        if (c->skip && c->ok) {
+            static unsigned logged;
+            if (logged++ < 4) {
+                hle_log("hakuX-hle-pb", "carryover: program at %u skipped (no oFog write or "
+                        "a shape the CPU emulator cannot run)", start);
+            }
+        }
+    }
+    if (c->skip) {
+        return;
+    }
+    Nv2aVshCPUFullExecutionState fs;
+    Nv2aVshExecutionState st = nv2a_vsh_emu_initialize_full_execution_state(&fs);
+    memcpy(fs.input_regs, g_pd.cur, sizeof(fs.input_regs));
+    for (unsigned i = 0; i < 13; i++) {
+        fs.output_regs[4 * i + 0] = 0.0f;
+        fs.output_regs[4 * i + 1] = 0.0f;
+        fs.output_regs[4 * i + 2] = 0.0f;
+        fs.output_regs[4 * i + 3] = 1.0f;
+    }
+    memcpy(&fs.output_regs[NV2AOR_FOG_COORD * 4], g_pd.carry_fog, sizeof(g_pd.carry_fog));
+    memcpy(fs.context_regs, g_pd.consts, sizeof(fs.context_regs));
+    nv2a_vsh_emu_execute(&st, &c->prog);
+    memcpy(g_pd.carry_fog, &fs.output_regs[NV2AOR_FOG_COORD * 4], sizeof(g_pd.carry_fog));
 }
 
 /* LAUNCH_TRANSFORM_PROGRAM: one run of the program at slot start, v0 the
@@ -4984,6 +5108,7 @@ void hle_pbd_state_get(HlePbdState *s, const float **imm, const uint32_t **inl, 
     s->disp_w = settled ? g_pd.disp_w : g_pd.device ? 0 : g_saved_disp.w;
     s->disp_h = settled ? g_pd.disp_h : g_pd.device ? 0 : g_saved_disp.h;
     s->disp_moded = settled ? g_disp_moded : !g_pd.device && g_saved_disp.moded;
+    memcpy(s->carry_fog, g_pd.carry_fog, sizeof(s->carry_fog));
     *imm = g_pd.imm;
     *inl = g_pd.inl;
     *idx = g_pd.idx;
@@ -5001,6 +5126,7 @@ bool hle_pbd_state_set(const HlePbdState *s, const float *imm, const uint32_t *i
     g_pd.cload = s->cload;
     memcpy(g_pd.consts, s->consts, sizeof(g_pd.consts));
     memcpy(g_pd.cur, s->cur, sizeof(g_pd.cur));
+    memcpy(g_pd.carry_fog, s->carry_fog, sizeof(g_pd.carry_fog));
     g_pd.in_draw = s->in_draw;
     g_pd.prim = s->prim;
     g_pd.nimm = s->nimm;

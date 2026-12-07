@@ -44,6 +44,11 @@ One entry per section version (tools/native/statelock.py).
 
 - first version
 
+## PBD v3 (2026-12-07, after 0ed6d3c)
+
+- HlePbdState.carry_fog: the vertex program's oFog carried from draw to draw (xemu v0.8.139, PR #3088: FIFA 2004/2005's black menus, Blade II's shadows); v1, v2 states: 0,0,0,1, the hardware's reset value
+- upgraded: v1..v2 states load
+
 ## PBD v2 (2026-10-29, after d44f6d0fe3)
 
 - HlePbdState.disp_w, disp_h, disp_moded: the device's display and whether the video mode sized it, for the run that loads the state (the title doesn't set its mode again); v1 states: 0, the display from the first frame swapped as before

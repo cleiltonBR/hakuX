@@ -44,6 +44,12 @@ bool nc_pbd_state_load(NcRd *r, unsigned v)
     nc_rec_get(r, &nc_rec_HlePbState, &pb, v);
     nc_rec_get(r, &nc_rec_HlePbdState, &pd, v);
     nc_rec_get(r, &nc_rec_HleKvState, &kv, v);
+    if (v < 3) {
+        /* the carried oFog did not exist before v3 (xemu v0.8.139, PR #3088
+         * resets it on an old load): the hardware's reset value */
+        pd.carry_fog[0] = pd.carry_fog[1] = pd.carry_fog[2] = 0.0f;
+        pd.carry_fog[3] = 1.0f;
+    }
     const void *imm = nc_rd_ptr(r, (size_t)pd.nimm * 16 * 4 * sizeof(float));
     const void *inl = nc_rd_ptr(r, (size_t)pd.ninl * sizeof(uint32_t));
     const void *idx = nc_rd_ptr(r, (size_t)pd.nidx * sizeof(uint32_t));

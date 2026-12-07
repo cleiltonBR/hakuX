@@ -51,6 +51,7 @@ typedef struct HlePbdState {
     uint64_t clears, swaps, draws;
     uint32_t disp_w, disp_h;            /* the device's display (v2; 0: none yet) */
     bool disp_moded;                    /* ... the video mode's size */
+    float carry_fog[4];                 /* the vertex program's carried oFog (v3) */
 } HlePbdState;
 
 /* pb/kelvin.c: its register shadow (the draw state reads it) */

@@ -292,6 +292,9 @@ typedef struct HleCmdDraw {
     /* vertex programs and declarations (P4, pulled forward) */
     uint64_t vsh;               /* program hash (HLE_OP_VSH); 0 = fixed function */
     uint32_t consts_off;        /* program draws: arena, 192 vec4 constants */
+    uint32_t fog_off;           /* program draws: arena, the carried oFog (16 bytes)
+                                   for the vertex shader's carryFog uniform;
+                                   HLE_DRAW_NO_UBO = none (fixed function) */
     float zscale;               /* 1 / depth-buffer maximum (programs, W-buffering);
                                    2^-n for the integer formats (HLE_ZNORM_GLSL) */
     uint32_t guest_vb;          /* read in place from guest RAM (offset = PA): bindings

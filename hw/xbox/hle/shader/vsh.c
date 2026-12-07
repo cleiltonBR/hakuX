@@ -208,8 +208,10 @@ static const char k_lib[] =
     "}\n";
 
 /* The declarations and main's start: the inputs (v0..v15, current values
- * for registers no array feeds), the outputs, the registers. */
-static void head(Buf *bp, const HleVshKey *k)
+ * for registers no array feeds), the outputs, the registers. carry: the
+ * program's oFog starts at the previous draw's (xemu v0.8.139, PR #3088):
+ * the register carries over between draws, it is not reset per draw. */
+static void head(Buf *bp, const HleVshKey *k, bool carry)
 {
     Buf b = *bp;
     const char *interp = k->flat ? "flat " : "";
@@ -217,6 +219,9 @@ static void head(Buf *bp, const HleVshKey *k)
     put(&b, "layout(set = 1, binding = 0, std140) uniform VshConst { vec4 c[192]; "
             "vec4 vcur[16]; };\n"
             "invariant gl_Position;\n");
+    if (carry) {
+        put(&b, "layout(set = 1, binding = 1, std140) uniform CarryFog { vec4 carryFog; };\n");
+    }
     for (unsigned i = 0; i < 16; i++) {
         if (k->in_mask & (1u << i)) {
             put(&b, "layout(location = %u) in %s v%u_in;\n", i,
@@ -258,22 +263,23 @@ static void head(Buf *bp, const HleVshKey *k)
             "  vec4 R4 = vec4(0.0), R5 = vec4(0.0), R6 = vec4(0.0), R7 = vec4(0.0);\n"
             "  vec4 R8 = vec4(0.0), R9 = vec4(0.0), R10 = vec4(0.0), R11 = vec4(0.0);\n"
             "  vec4 oPos = vec4(0.0, 0.0, 0.0, 1.0), oD0 = vec4(0.0, 0.0, 0.0, 1.0);\n"
-            "  vec4 oD1 = vec4(0.0, 0.0, 0.0, 1.0), oFog = vec4(0.0, 0.0, 0.0, 1.0);\n"
+            "  vec4 oD1 = vec4(0.0, 0.0, 0.0, 1.0), oFog = %s;\n"
             "  vec4 oPts = vec4(0.0, 0.0, 0.0, 1.0), oB0 = vec4(0.0, 0.0, 0.0, 1.0);\n"
             "  vec4 oB1 = vec4(0.0, 0.0, 0.0, 1.0), oT0 = vec4(0.0, 0.0, 0.0, 1.0);\n"
             "  vec4 oT1 = vec4(0.0, 0.0, 0.0, 1.0), oT2 = vec4(0.0, 0.0, 0.0, 1.0);\n"
             "  vec4 oT3 = vec4(0.0, 0.0, 0.0, 1.0);\n"
-            "  vec4 oUnused1, oUnused2, oUnused13, oUnused14, oUnused15;\n");
+            "  vec4 oUnused1, oUnused2, oUnused13, oUnused14, oUnused15;\n",
+        carry ? "carryFog" : "vec4(0.0, 0.0, 0.0, 1.0)");
     *bp = b;
 }
 
-static void tail(Buf *b, const HleVshKey *k, bool fogw);
+static void tail(Buf *b, const HleVshKey *k, bool fogw, bool carry);
 
 size_t hle_vsh_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *k,
                     char *buf, size_t cap)
 {
     Buf b = { buf, cap, 0, false };
-    head(&b, k);
+    head(&b, k, true);
     bool final = false, fogw = false;
     for (unsigned s = 0; s < nslots && s < HLE_VSH_MAX_SLOTS && !final; s++) {
         Nv2aVshStep st;
@@ -308,22 +314,28 @@ size_t hle_vsh_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *k,
     if (!final) {
         return 0;
     }
-    tail(&b, k, fogw);
+    tail(&b, k, fogw, true);
     return b.overflow ? 0 : b.len;
 }
 
 size_t hle_vsh_glsl_wrap(const HleVshKey *k, const char *body, bool fogw, char *buf, size_t cap)
 {
     Buf b = { buf, cap, 0, false };
-    head(&b, k);
+    head(&b, k, false);
     put(&b, "%s", body);
-    tail(&b, k, fogw);
+    tail(&b, k, fogw, false);
     return b.overflow ? 0 : b.len;
 }
 
 /* main's end: the outputs from the registers, oPos (screen space) to clip
- * space. fogw: oFog was written. */
-static void tail(Buf *bp, const HleVshKey *k, bool fogw)
+ * space. fogw: oFog was written. carry: oFog started at the previous draw's
+ * (xemu v0.8.139, PR #3088), so the pixel stage takes oFog.x as the fog
+ * coordinate whether this program wrote it or not, as the hardware does:
+ * a program that leaves oFog alone is not unfogged, it keeps the carried
+ * value. (The old default here — factor 1 under FOGTABLEMODE NONE, distance
+ * 0 under the table modes — approximated that for Halo's Bink movies, whose
+ * program writes no oFog; on the hardware their fog comes from the carry.) */
+static void tail(Buf *bp, const HleVshKey *k, bool fogw, bool carry)
 {
     Buf b = *bp;
     /* specular off (NV2A SPECULAR_ENABLE clear): the pixel stage sees
@@ -335,11 +347,9 @@ static void tail(Buf *bp, const HleVshKey *k, bool fogw)
             "  vBack0 = clamp(oB0, 0.0, 1.0);\n"
             "  vBack1 = %s;\n"
             "  vTex0 = oT0; vTex1 = oT1; vTex2 = oT2; vTex3 = oT3;\n", d1, b1);
-    /* A program that leaves oFog alone is not fogged: Halo draws its Bink
-     * movies with fog enabled through a program writing no oFog, and they
-     * show on the console. Unfogged is factor 1 under FOGTABLEMODE NONE
-     * (vertex fog), distance 0 under the table modes. */
-    if (fogw) {
+    if (carry) {
+        put(&b, "  vFog = oFog.x;\n");
+    } else if (fogw) {
         put(&b, "  vFog = oFog.x;\n");
     } else {
         put(&b, "  vFog = %s;\n", k->fog_table ? "0.0" : "1.0");
