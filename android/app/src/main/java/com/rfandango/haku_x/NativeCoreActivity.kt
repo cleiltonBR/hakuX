@@ -33,12 +33,14 @@ import android.view.ViewGroup
 import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
@@ -1410,236 +1412,650 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
   }
 
   /** HakuX FSR quick menu; the full list scrolls on compact screens. */
-  private fun showMenu() {
-    if (editorBar != null) return
-    val shown = controlsShown ?: !hasGamepad()
-    val states = nativeStatesAvailable()
-    val items = mutableListOf<Pair<String, String>>(
-      getString(R.string.overlay_menu_edit) to "Editar a posição e o tamanho dos controles",
-      getString(if (shown) R.string.overlay_menu_hide else R.string.overlay_menu_show) to "Mostrar ou ocultar os controles na tela",
-      getString(R.string.overlay_menu_controllers) to "Configurar jogadores e controles conectados",
-      "Informações na tela" to "Escolha FPS, RAM, FSR, NIS, CAS e GPU",
-      "Imagem e gráficos" to "FSR 1.0, CAS, NIS, resolução e filtros",
-      "LSFG • Geração de quadros" to "Multiplicador, desempenho e Flow Scale"
-    )
-    val actions = mutableListOf<() -> Unit>(
-      ::editControls,
-      { controlsShown = !shown; updateControllerVisibility() },
-      ::showPlayers,
-      ::showRuntimeOverlayOptions,
-      ::showRuntimeGraphics,
-      ::showRuntimeLsfg
-    )
-    if (states) {
-      items += getString(R.string.overlay_menu_save_state) to "Salvar o progresso em um dos slots"
-      actions += { saveStates.showSlots(save = true) }
-      items += getString(R.string.overlay_menu_load_state) to "Carregar ou excluir um estado salvo"
-      actions += { saveStates.showSlots(save = false) }
-    }
-    if (discUri != null && !gameKey().startsWith("path:")) {
-      items += "Baixar mods e patches" to "Buscar conteúdo compatível para este jogo"
-      actions += ::downloadModsForCurrentGame
-    }
-    if (runCheats.isNotEmpty()) {
-      items += getString(R.string.overlay_menu_cheats) to "Ativar ou desativar trapaças do jogo"
-      actions += ::showCheats
-    }
-    val exit = if (launchedExternally) R.string.overlay_menu_exit_frontend else R.string.overlay_menu_exit
-    items += getString(exit) to "Fechar o jogo"
-    actions += ::exitGame
-    showSeriesXMenu("HakuX FSR  •  Menu rápido", items) { actions[it]() }
+  /** A section heading inside the quick panel ("IMAGEM E GRÁFICOS"). */
+  private fun quickSection(text: String): TextView = TextView(this).apply {
+    this.text = text
+    setTextColor(Color.rgb(155, 230, 154))
+    textSize = 12f
+    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    letterSpacing = 0.08f
+    setPadding(0, dp(12), 0, dp(4))
   }
 
-  /** LSFG tuning controls in the in-game quick menu; values are shared with SetupScreen. */
-  private fun showRuntimeLsfg() {
-    val prefs = AppPrefs(this)
-    fun render() {
-      val entries = listOf(
-        "Geração de quadros LSFG" to if (prefs.lsfgEnabled) "ATIVADA • toque para desativar" else "DESATIVADA • toque para ativar",
-        "Multiplicador de quadros" to "${prefs.lsfgMultiplier}×",
-        "Modo de desempenho" to if (prefs.lsfgPerformanceMode) "Desempenho" else "Qualidade",
-        "Flow Scale" to "${prefs.lsfgFlowScalePercent}%"
+  /** The dark green card every quick-panel row sits on. */
+  private fun quickCard(): GradientDrawable = GradientDrawable().apply {
+    setColor(Color.rgb(16, 27, 18))
+    cornerRadius = dp(12).toFloat()
+    setStroke(dp(1), Color.rgb(57, 122, 64))
+  }
+
+  /** A switch row: title, summary, green Switch on the right. */
+  private class SwitchRow(val view: LinearLayout, val switch: Switch) {
+    internal var guard = false
+    fun setChecked(checked: Boolean) {
+      guard = true
+      switch.isChecked = checked
+      guard = false
+    }
+  }
+
+  private fun quickSwitch(title: String, summary: String, checked: Boolean, onChange: (Boolean) -> Unit): SwitchRow {
+    val row = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      setPadding(dp(12), dp(10), dp(12), dp(10))
+      background = quickCard()
+      isClickable = true
+      isFocusable = true
+    }
+    val texts = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    }
+    texts.addView(TextView(this).apply {
+      text = title
+      setTextColor(Color.WHITE)
+      textSize = 14f
+      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    })
+    texts.addView(TextView(this).apply {
+      text = summary
+      setTextColor(Color.rgb(170, 190, 170))
+      textSize = 11f
+    })
+    val holder = SwitchRow(row, Switch(this))
+    holder.switch.apply {
+      isChecked = checked
+      thumbTintList = ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+        intArrayOf(Color.rgb(57, 255, 20), Color.rgb(150, 160, 150)),
       )
-      showSeriesXMenu("LSFG • Geração de quadros", entries) { index ->
-        when (index) {
-          0 -> { prefs.lsfgEnabled = !prefs.lsfgEnabled; render() }
-          1 -> showSeriesXSlider(
-            "Multiplicador de quadros",
-            prefs.lsfgMultiplier - 2,
-            2,
-            { "${it + 2}×" },
-            startLabel = "2×",
-            endLabel = "4×",
-          ) {
-            prefs.lsfgMultiplier = it + 2
-            render()
-          }
-          2 -> showSeriesXChoices(
-            "Modo de desempenho",
-            listOf("Qualidade", "Desempenho"),
-            if (prefs.lsfgPerformanceMode) 1 else 0,
-          ) {
-            prefs.lsfgPerformanceMode = it == 1
-            render()
-          }
-          3 -> {
-            val values = listOf(25, 50, 75, 100)
-            val selected = values.indexOf(prefs.lsfgFlowScalePercent).coerceAtLeast(0)
-            showSeriesXSlider(
-              "Flow Scale",
-              selected,
-              values.lastIndex,
-              { "${values[it.coerceIn(0, values.lastIndex)]}%" },
-              startLabel = "25%",
-              endLabel = "100%",
-            ) {
-              prefs.lsfgFlowScalePercent = values[it.coerceIn(0, values.lastIndex)]
-              render()
+      trackTintList = ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+        intArrayOf(Color.rgb(24, 63, 32), Color.rgb(60, 70, 60)),
+      )
+      setOnCheckedChangeListener { _, isChecked -> if (!holder.guard) onChange(isChecked) }
+    }
+    row.addView(texts)
+    row.addView(holder.switch)
+    row.setOnClickListener { holder.switch.toggle() }
+    return holder
+  }
+
+  /** A row that cycles its value on tap: title, summary, green value on the right. */
+  private class CycleRow(val view: LinearLayout, val valueView: TextView)
+
+  private fun quickCycle(title: String, summary: String, value: String, onClick: () -> Unit): CycleRow {
+    val row = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      setPadding(dp(12), dp(10), dp(12), dp(10))
+      background = quickCard()
+      isClickable = true
+      isFocusable = true
+    }
+    val texts = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    }
+    texts.addView(TextView(this).apply {
+      text = title
+      setTextColor(Color.WHITE)
+      textSize = 14f
+      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    })
+    texts.addView(TextView(this).apply {
+      text = summary
+      setTextColor(Color.rgb(170, 190, 170))
+      textSize = 11f
+    })
+    val valueView = TextView(this).apply {
+      text = value
+      setTextColor(Color.rgb(155, 230, 154))
+      textSize = 14f
+      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      gravity = Gravity.END or Gravity.CENTER_VERTICAL
+    }
+    row.addView(texts)
+    row.addView(valueView)
+    row.setOnClickListener { onClick() }
+    return CycleRow(row, valueView)
+  }
+
+  /** A plain action row: title, summary, chevron on the right. */
+  private fun quickAction(title: String, summary: String, destructive: Boolean = false, onClick: () -> Unit): LinearLayout {
+    val row = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      setPadding(dp(12), dp(10), dp(12), dp(10))
+      background = quickCard()
+      isClickable = true
+      isFocusable = true
+    }
+    val texts = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    }
+    texts.addView(TextView(this).apply {
+      text = title
+      setTextColor(if (destructive) Color.rgb(255, 90, 90) else Color.WHITE)
+      textSize = 14f
+      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    })
+    texts.addView(TextView(this).apply {
+      text = summary
+      setTextColor(Color.rgb(170, 190, 170))
+      textSize = 11f
+    })
+    row.addView(texts)
+    row.addView(TextView(this).apply {
+      text = "›"
+      setTextColor(Color.rgb(170, 190, 170))
+      textSize = 20f
+    })
+    row.setOnClickListener { onClick() }
+    return row
+  }
+
+  /**
+   * The dotted slider card (title, value, track, start/end labels), the
+   * View twin of the Compose GraphicsSlider. The seek's dotted track is the
+   * same one showSeriesXSlider draws; this card applies live while dragging
+   * instead of confirming with a button.
+   */
+  private class SliderCard(val view: LinearLayout, val seekView: View) {
+    fun setEnabled(enabled: Boolean) {
+      view.alpha = if (enabled) 1f else 0.45f
+      seekView.isEnabled = enabled
+    }
+  }
+
+  private fun makeSliderCard(
+    title: String,
+    initial: Int,
+    max: Int,
+    valueLabel: (Int) -> String,
+    startLabel: String = "",
+    endLabel: String = "",
+    enabled: Boolean = true,
+    onValueChange: (Int) -> Unit = {},
+    onCommit: ((Int) -> Unit)? = null,
+  ): SliderCard {
+    val card = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(dp(14), dp(8), dp(14), dp(8))
+      background = quickCard()
+    }
+    val header = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    val titleView = TextView(this).apply {
+      text = title
+      setTextColor(Color.rgb(184, 232, 184))
+      textSize = 14f
+      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    }
+    val value = TextView(this).apply {
+      text = valueLabel(initial.coerceIn(0, max))
+      setTextColor(Color.rgb(155, 230, 154))
+      textSize = 14f
+      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      gravity = Gravity.END or Gravity.CENTER_VERTICAL
+    }
+    header.addView(titleView)
+    header.addView(value)
+    card.addView(header)
+
+    var selected = initial.coerceIn(0, max.coerceAtLeast(1))
+    val seek = object : View(this) {
+      private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+      private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+      private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+      private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+      init {
+        contentDescription = title
+        isFocusable = true
+        minimumHeight = dp(48)
+      }
+
+      override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val left = paddingLeft + dp(8).toFloat()
+        val right = width - paddingRight - dp(8).toFloat()
+        val centerY = height / 2f
+        val radius = dp(4).toFloat()
+        val fraction = selected.toFloat() / max.coerceAtLeast(1)
+        val thumbX = left + (right - left) * fraction
+
+        trackPaint.color = Color.rgb(35, 59, 43)
+        canvas.drawRoundRect(left, centerY - radius, right, centerY + radius, radius, radius, trackPaint)
+
+        activePaint.color = Color.rgb(57, 255, 20)
+        canvas.drawRoundRect(left, centerY - radius, thumbX, centerY + radius, radius, radius, activePaint)
+
+        dotPaint.color = Color.rgb(57, 255, 20)
+        val dotRadius = dp(2).toFloat()
+        for (index in 0..11) {
+          val x = left + (right - left) * index / 11f
+          if (x > thumbX + dp(5)) canvas.drawCircle(x, centerY, dotRadius, dotPaint)
+        }
+
+        thumbPaint.color = Color.rgb(57, 255, 20)
+        val thumbWidth = dp(4).toFloat()
+        val thumbHeight = dp(26).toFloat()
+        canvas.drawRoundRect(
+          thumbX - thumbWidth / 2f, centerY - thumbHeight / 2f,
+          thumbX + thumbWidth / 2f, centerY + thumbHeight / 2f,
+          dp(2).toFloat(), dp(2).toFloat(), thumbPaint
+        )
+      }
+
+      override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return true
+        when (event.actionMasked) {
+          MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+            val left = paddingLeft + dp(8).toFloat()
+            val right = width - paddingRight - dp(8).toFloat()
+            val fraction = ((event.x - left) / (right - left).coerceAtLeast(1f)).coerceIn(0f, 1f)
+            selected = (fraction * max.coerceAtLeast(1)).toInt()
+            value.text = valueLabel(selected)
+            invalidate()
+            onValueChange(selected)
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+              performClick()
+              onCommit?.invoke(selected)
             }
+            return true
           }
+          MotionEvent.ACTION_CANCEL -> return true
+        }
+        return true
+      }
+
+      override fun performClick(): Boolean {
+        super.performClick()
+        return true
+      }
+    }
+    seek.setPadding(dp(8), 0, dp(8), 0)
+    card.addView(seek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+
+    val labels = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    labels.addView(TextView(this).apply {
+      text = startLabel
+      setTextColor(Color.rgb(170, 190, 170))
+      textSize = 11f
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    })
+    labels.addView(TextView(this).apply {
+      text = endLabel
+      setTextColor(Color.rgb(170, 190, 170))
+      textSize = 11f
+      gravity = Gravity.END
+    })
+    card.addView(labels)
+
+    val sliderCard = SliderCard(card, seek)
+    if (!enabled) sliderCard.setEnabled(false)
+    return sliderCard
+  }
+
+  /**
+   * The quick menu as ONE narrow scrollable panel on the right (~40% of the
+   * width): every option in order — image, LSFG, on-screen info, controls,
+   * states, mods, cheats, exit. The game stays visible behind it (no dim);
+   * a row that opens another dialog dismisses this panel after the action,
+   * as the old menu's tiles did.
+   */
+  private fun showQuickPanel() {
+    val prefs = AppPrefs(this)
+    var dialog: AlertDialog? = null
+    fun dismissPanel() { dialog?.dismiss() }
+
+    val modes = listOf(UPSCALE_BILINEAR, UPSCALE_SGSR, UPSCALE_FSR)
+    val modeNames = listOf("Bilinear", "SGSR1", "FidelityFX FSR 1.0")
+    fun refreshGraphics() {
+      nativeSetUpscale(modes.indexOf(prefs.upscaleFilter).coerceAtLeast(0))
+      nativeSetCas(prefs.cas, prefs.casSharpness)
+      nativeSetNis(prefs.nis, prefs.nisSharpness)
+    }
+
+    val root = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      background = GradientDrawable().apply {
+        setColor(Color.rgb(15, 18, 16))
+        cornerRadius = dp(18).toFloat()
+        setStroke(dp(1), Color.rgb(48, 112, 58))
+      }
+      setPadding(dp(14), dp(12), dp(14), dp(12))
+    }
+    val header = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    header.addView(TextView(this).apply {
+      text = "HAKUX FSR  •  MENU RÁPIDO"
+      setTextColor(Color.rgb(183, 255, 176))
+      textSize = 16f
+      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    })
+    header.addView(TextView(this).apply {
+      text = "✕"
+      setTextColor(Color.WHITE)
+      textSize = 18f
+      setPadding(dp(8), dp(4), dp(8), dp(4))
+      isClickable = true
+      isFocusable = true
+      setOnClickListener { dismissPanel() }
+    })
+    root.addView(header)
+    // Blue glow line under the header (the reference menu's blue edge).
+    root.addView(View(this).apply {
+      setBackgroundColor(Color.rgb(61, 123, 255))
+      alpha = 0.8f
+    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply {
+      topMargin = dp(8)
+      bottomMargin = dp(4)
+    })
+
+    val scroll = ScrollView(this).apply {
+      overScrollMode = View.OVER_SCROLL_NEVER
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        verticalScrollbarThumbDrawable = GradientDrawable().apply {
+          setColor(Color.rgb(82, 176, 67))
+          cornerRadius = dp(2).toFloat()
         }
       }
     }
-    render()
-  }
+    val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    scroll.addView(content)
+    root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-  /** Selects independently which performance and graphics details appear over gameplay. */
-  private fun showRuntimeOverlayOptions() {
-    val prefs = getSharedPreferences("x1box_prefs", Context.MODE_PRIVATE)
+    fun addRow(view: View) {
+      content.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+    }
+    fun addSection(text: String) {
+      content.addView(quickSection(text), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+    fun addHint(text: String) {
+      content.addView(TextView(this).apply {
+        this.text = text
+        setTextColor(Color.rgb(170, 190, 170))
+        textSize = 11f
+        setPadding(dp(4), 0, dp(4), dp(2))
+      }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+    }
+
+    // --- Imagem e gráficos ---
+    addSection("IMAGEM E GRÁFICOS")
+    addRow(makeSliderCard(
+      title = "Escala de resolução",
+      initial = prefs.renderScaleHalfSteps - 1,
+      max = 15,
+      valueLabel = { progress ->
+        val halfSteps = progress + 1
+        String.format(java.util.Locale.getDefault(), "%.1fx · %d×%d", halfSteps / 2f, 320 * halfSteps, 240 * halfSteps)
+      },
+      startLabel = "0,5x",
+      endLabel = "8,0x",
+      onValueChange = { prefs.renderScaleHalfSteps = it + 1 },
+    ).view)
+    addHint("Aplicado ao reiniciar o jogo")
+    lateinit var upscaleRow: CycleRow
+    upscaleRow = quickCycle(
+      "Filtro de imagem",
+      "Bilinear, SGSR1 ou FidelityFX FSR 1.0 · aplicado na hora",
+      modeNames[modes.indexOf(prefs.upscaleFilter).coerceAtLeast(0)],
+    ) {
+      val next = (modes.indexOf(prefs.upscaleFilter).coerceAtLeast(0) + 1) % modes.size
+      prefs.upscaleFilter = modes[next]
+      refreshGraphics()
+      upscaleRow.valueView.text = modeNames[next]
+    }
+    addRow(upscaleRow.view)
+    lateinit var anisoCard: SliderCard
+    val anisoLevels = listOf(1, 2, 4, 8, 16)
+    addRow(quickSwitch(
+      "Filtro anisotrópico",
+      "Ativado · aplicado ao iniciar o jogo",
+      prefs.anisotropyEnabled,
+    ) { on ->
+      prefs.anisotropyEnabled = on
+      anisoCard.setEnabled(on)
+    }.view)
+    anisoCard = makeSliderCard(
+      title = "Nível anisotrópico",
+      initial = anisoLevels.indexOf(prefs.anisotropyLevel).coerceAtLeast(0),
+      max = anisoLevels.lastIndex,
+      valueLabel = { "${anisoLevels[it.coerceIn(0, anisoLevels.lastIndex)]}x" },
+      startLabel = "1x",
+      endLabel = "16x",
+      enabled = prefs.anisotropyEnabled,
+      onValueChange = { prefs.anisotropyLevel = anisoLevels[it.coerceIn(0, anisoLevels.lastIndex)] },
+    )
+    addRow(anisoCard.view)
+    lateinit var casCard: SliderCard
+    addRow(quickSwitch(
+      "CAS",
+      "Contraste Adaptativo · aplicado na hora",
+      prefs.cas,
+    ) { on ->
+      prefs.cas = on
+      refreshGraphics()
+      casCard.setEnabled(on)
+    }.view)
+    casCard = makeSliderCard(
+      title = "Intensidade CAS",
+      initial = (prefs.casSharpness * 10f).toInt().coerceIn(0, 20),
+      max = 20,
+      valueLabel = { "%.1f".format(java.util.Locale.US, it / 10f) },
+      startLabel = "0,0",
+      endLabel = "2,0",
+      enabled = prefs.cas,
+      onValueChange = {
+        prefs.casSharpness = it / 10f
+        refreshGraphics()
+      },
+    )
+    addRow(casCard.view)
+    lateinit var nisCard: SliderCard
+    addRow(quickSwitch(
+      "NIS",
+      "NVIDIA Image Scaling · aplicado na hora",
+      prefs.nis,
+    ) { on ->
+      prefs.nis = on
+      refreshGraphics()
+      nisCard.setEnabled(on)
+    }.view)
+    nisCard = makeSliderCard(
+      title = "Nitidez NIS",
+      initial = (prefs.nisSharpness * 100f).toInt().coerceIn(0, 100),
+      max = 100,
+      valueLabel = { "$it%" },
+      startLabel = "0%",
+      endLabel = "100%",
+      enabled = prefs.nis,
+      onValueChange = {
+        prefs.nisSharpness = it / 100f
+        refreshGraphics()
+      },
+    )
+    addRow(nisCard.view)
+
+    // --- LSFG ---
+    addSection("LSFG • GERAÇÃO DE QUADROS")
+    addRow(quickSwitch(
+      "Geração de quadros LSFG",
+      "Lossless Scaling · aplicado ao iniciar o jogo",
+      prefs.lsfgEnabled,
+    ) { prefs.lsfgEnabled = it }.view)
+    lateinit var lsfgMultiplierRow: CycleRow
+    lsfgMultiplierRow = quickCycle(
+      "Multiplicador de quadros",
+      "Gera quadros intermediários · aplicado ao iniciar o jogo",
+      "${prefs.lsfgMultiplier}×",
+    ) {
+      val next = if (prefs.lsfgMultiplier >= 4) 2 else prefs.lsfgMultiplier + 1
+      prefs.lsfgMultiplier = next
+      lsfgMultiplierRow.valueView.text = "${next}×"
+    }
+    addRow(lsfgMultiplierRow.view)
+    lateinit var lsfgModeRow: CycleRow
+    lsfgModeRow = quickCycle(
+      "Modo de desempenho",
+      "Qualidade ou Desempenho · aplicado ao iniciar o jogo",
+      if (prefs.lsfgPerformanceMode) "Desempenho" else "Qualidade",
+    ) {
+      prefs.lsfgPerformanceMode = !prefs.lsfgPerformanceMode
+      lsfgModeRow.valueView.text = if (prefs.lsfgPerformanceMode) "Desempenho" else "Qualidade"
+    }
+    addRow(lsfgModeRow.view)
+    val flowValues = listOf(25, 50, 75, 100)
+    addRow(makeSliderCard(
+      title = "Flow Scale",
+      initial = flowValues.indexOf(prefs.lsfgFlowScalePercent).coerceAtLeast(0),
+      max = flowValues.lastIndex,
+      valueLabel = { "${flowValues[it.coerceIn(0, flowValues.lastIndex)]}%" },
+      startLabel = "25%",
+      endLabel = "100%",
+      onValueChange = { prefs.lsfgFlowScalePercent = flowValues[it.coerceIn(0, flowValues.lastIndex)] },
+    ).view)
+
+    // --- Informações na tela ---
+    addSection("INFORMAÇÕES NA TELA")
+    val overlayPrefs = getSharedPreferences(AppPrefs.NAME, Context.MODE_PRIVATE)
     data class OverlayChoice(val title: String, val description: String, val key: String, val default: Boolean)
-    val choices = listOf(
+    val overlayChoices = listOf(
       OverlayChoice("FPS e tempo de quadro", "Taxa de quadros, média e duração do último quadro", "show_fps", true),
       OverlayChoice("Uso de RAM", "Memória usada e memória total do aparelho", "overlay_show_ram", false),
       OverlayChoice("FSR", "Modo FidelityFX e resolução de saída", "overlay_show_fsr", true),
       OverlayChoice("NIS", "Estado do NIS e dimensões de entrada/saída", "overlay_show_nis", true),
       OverlayChoice("CAS", "Estado do CAS/RCAS e intensidade de nitidez", "overlay_show_cas", true),
       OverlayChoice("GPU e diagnóstico", "Disponibilidade da GPU e motivo de não execução", "overlay_show_gpu", true),
-      OverlayChoice("Overlay do LSFG", "Mostrar ou ocultar o indicador de geração de quadros no canto superior direito", "overlay_show_lsfg", true)
+      OverlayChoice("Overlay do LSFG", "Mostrar ou ocultar o indicador de geração de quadros no canto superior direito", "overlay_show_lsfg", true),
     )
-    fun render() {
-      val entries = mutableListOf<Pair<String, String>>()
-      entries += "ATIVAR TODAS" to "Exibir todos os indicadores"
-      entries += "DESATIVAR TODAS" to "Ocultar todos os indicadores"
-      choices.forEach { choice ->
-        val enabled = prefs.getBoolean(choice.key, choice.default)
-        entries += (if (enabled) "✓  " else "○  ") + choice.title to
-          choice.description + if (enabled) " • ATIVADO" else " • DESATIVADO"
-      }
-      if (BuildConfig.DEBUG) {
-        val enabled = prefs.getBoolean(PREF_SHOW_HITCHES, true)
-        entries += (if (enabled) "✓  " else "○  ") + "Monitor de travamentos" to
-          "Diagnóstico de stutters e bloqueios • " + if (enabled) "ATIVADO" else "DESATIVADO"
-      }
-      showSeriesXMenu("Informações na tela", entries) { index ->
-        when (index) {
-          0 -> choices.forEach { prefs.edit().putBoolean(it.key, true).apply() }
-          1 -> choices.forEach { prefs.edit().putBoolean(it.key, false).apply() }
-          in 2 until 2 + choices.size -> {
-            val choice = choices[index - 2]
-            prefs.edit().putBoolean(choice.key, !prefs.getBoolean(choice.key, choice.default)).apply()
-          }
-          else -> if (BuildConfig.DEBUG) {
-            prefs.edit().putBoolean(PREF_SHOW_HITCHES, !prefs.getBoolean(PREF_SHOW_HITCHES, true)).apply()
-          }
-        }
+    val overlayRows = mutableListOf<SwitchRow>()
+    var hitchesRow: SwitchRow? = null
+    addRow(quickAction("Ativar todas", "Exibir todos os indicadores") {
+      overlayChoices.forEach { overlayPrefs.edit().putBoolean(it.key, true).apply() }
+      if (BuildConfig.DEBUG) overlayPrefs.edit().putBoolean(PREF_SHOW_HITCHES, true).apply()
+      overlayRows.forEach { it.setChecked(true) }
+      hitchesRow?.setChecked(true)
+      reloadOverlayPreferences()
+    })
+    addRow(quickAction("Desativar todas", "Ocultar todos os indicadores") {
+      overlayChoices.forEach { overlayPrefs.edit().putBoolean(it.key, false).apply() }
+      if (BuildConfig.DEBUG) overlayPrefs.edit().putBoolean(PREF_SHOW_HITCHES, false).apply()
+      overlayRows.forEach { it.setChecked(false) }
+      hitchesRow?.setChecked(false)
+      reloadOverlayPreferences()
+    })
+    for (choice in overlayChoices) {
+      val row = quickSwitch(choice.title, choice.description, overlayPrefs.getBoolean(choice.key, choice.default)) { on ->
+        overlayPrefs.edit().putBoolean(choice.key, on).apply()
         reloadOverlayPreferences()
-        render()
       }
+      overlayRows += row
+      addRow(row.view)
     }
-    render()
+    if (BuildConfig.DEBUG) {
+      hitchesRow = quickSwitch(
+        "Monitor de travamentos",
+        "Diagnóstico de stutters e bloqueios",
+        overlayPrefs.getBoolean(PREF_SHOW_HITCHES, true),
+      ) { on ->
+        overlayPrefs.edit().putBoolean(PREF_SHOW_HITCHES, on).apply()
+        reloadOverlayPreferences()
+      }
+      addRow(hitchesRow.view)
+    }
+
+    // --- Controles ---
+    addSection("CONTROLES")
+    addRow(quickAction(getString(R.string.overlay_menu_edit), "Editar a posição e o tamanho dos controles") {
+      editControls()
+      dismissPanel()
+    })
+    val shown = controlsShown ?: !hasGamepad()
+    addRow(quickSwitch("Controles na tela", "Mostrar ou ocultar os controles na tela", shown) { on ->
+      controlsShown = on
+      updateControllerVisibility()
+    }.view)
+    addRow(quickAction(getString(R.string.overlay_menu_controllers), "Configurar jogadores e controles conectados") {
+      showPlayers()
+      dismissPanel()
+    })
+
+    // --- Estado e jogo ---
+    addSection("ESTADO E JOGO")
+    if (nativeStatesAvailable()) {
+      addRow(quickAction(getString(R.string.overlay_menu_save_state), "Salvar o progresso em um dos slots") {
+        saveStates.showSlots(save = true)
+        dismissPanel()
+      })
+      addRow(quickAction(getString(R.string.overlay_menu_load_state), "Carregar ou excluir um estado salvo") {
+        saveStates.showSlots(save = false)
+        dismissPanel()
+      })
+    }
+    if (discUri != null && !gameKey().startsWith("path:")) {
+      addRow(quickAction("Baixar mods e patches", "Buscar conteúdo compatível para este jogo") {
+        downloadModsForCurrentGame()
+        dismissPanel()
+      })
+    }
+    if (runCheats.isNotEmpty()) {
+      addRow(quickAction(getString(R.string.overlay_menu_cheats), "Ativar ou desativar trapaças do jogo") {
+        showCheats()
+        dismissPanel()
+      })
+    }
+    val exit = if (launchedExternally) R.string.overlay_menu_exit_frontend else R.string.overlay_menu_exit
+    addRow(quickAction(getString(exit), "Fechar o jogo", destructive = true) {
+      exitGame()
+      dismissPanel()
+    })
+
+    val resume = Button(this).apply {
+      text = "RETOMAR JOGO"
+      setTextColor(Color.WHITE)
+      textSize = 15f
+      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      background = GradientDrawable().apply {
+        setColor(Color.rgb(82, 176, 67))
+        cornerRadius = dp(12).toFloat()
+      }
+      setOnClickListener { dismissPanel() }
+    }
+    root.addView(resume, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(6) })
+
+    dialog = showMenuDialog(AlertDialog.Builder(this).setView(root))
+    dialog.window?.apply {
+      setBackgroundDrawableResource(android.R.color.transparent)
+      setGravity(Gravity.END or Gravity.CENTER_VERTICAL)
+      clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+      val metrics = resources.displayMetrics
+      val width = (metrics.widthPixels * 0.42f).toInt().coerceIn(dp(340), dp(520))
+      val height = (metrics.heightPixels * 0.92f).toInt()
+      setLayout(width, height)
+    }
   }
 
-  /** FSR/RCAS controls applied immediately to the running Vulkan presenter. */
-  private fun showRuntimeGraphics() {
-    val prefs = AppPrefs(this)
-    val modes = listOf(UPSCALE_BILINEAR, UPSCALE_SGSR, UPSCALE_FSR)
-    val modeNames = listOf("Bilinear", "SGSR1", "FidelityFX FSR 1.0")
-    fun refresh() {
-      nativeSetUpscale(modes.indexOf(prefs.upscaleFilter).coerceAtLeast(0))
-      nativeSetCas(prefs.cas, prefs.casSharpness)
-      nativeSetNis(prefs.nis, prefs.nisSharpness)
-    }
-    val scaleValues = (1..16).toList()
-    val currentMode = modes.indexOf(prefs.upscaleFilter).coerceAtLeast(0)
-    val entries = listOf(
-      "Escala de resolução" to String.format(java.util.Locale.getDefault(), "%.1fx • %d×%d em 480p • reinicie o jogo", prefs.renderScaleHalfSteps / 2f, 320 * prefs.renderScaleHalfSteps, 240 * prefs.renderScaleHalfSteps),
-      "Filtro de imagem" to modeNames[currentMode],
-      "Filtro anisotrópico" to if (prefs.anisotropyEnabled) "Ativado • reinicie o jogo" else "Desativado • reinicie o jogo",
-      "Nível anisotrópico" to "${prefs.anisotropyLevel}x • reinicie o jogo",
-      "CAS" to if (prefs.cas) "Ativado" else "Desativado",
-      "Intensidade CAS" to "%.1f".format(java.util.Locale.US, prefs.casSharpness),
-      "NIS" to if (prefs.nis) "Ativado" else "Desativado",
-      "Nitidez NIS" to "${(prefs.nisSharpness * 100).toInt()}%",
-    )
-    showSeriesXMenu("Imagem e gráficos", entries) { which ->
-      when (which) {
-        0 -> showSeriesXSlider(
-          "Escala de resolução",
-          prefs.renderScaleHalfSteps - 1,
-          15,
-          { progress ->
-            val halfSteps = progress + 1
-            String.format(java.util.Locale.getDefault(), "%.1fx · %d×%d", halfSteps / 2f,
-              320 * halfSteps, 240 * halfSteps)
-          },
-          startLabel = "0,5x",
-          endLabel = "8,0x",
-        ) { progress ->
-          prefs.renderScaleHalfSteps = scaleValues[progress]
-          showRuntimeGraphics()
-        }
-        1 -> showSeriesXChoices("Filtro de imagem", modeNames, currentMode) {
-          prefs.upscaleFilter = modes[it]; refresh(); showRuntimeGraphics()
-        }
-        2 -> { prefs.anisotropyEnabled = !prefs.anisotropyEnabled; showRuntimeGraphics() }
-        3 -> {
-          val levels = listOf(1, 2, 4, 8, 16)
-          showSeriesXSlider(
-            "Nível anisotrópico",
-            levels.indexOf(prefs.anisotropyLevel).coerceAtLeast(0),
-            levels.lastIndex,
-            { "${levels[it.coerceIn(0, levels.lastIndex)]}x" },
-            startLabel = "1x",
-            endLabel = "16x",
-          ) {
-            prefs.anisotropyLevel = levels[it.coerceIn(0, levels.lastIndex)]
-            showRuntimeGraphics()
-          }
-        }
-        4 -> { prefs.cas = !prefs.cas; refresh(); showRuntimeGraphics() }
-        5 -> {
-          showSeriesXSlider(
-            "Intensidade CAS",
-            (prefs.casSharpness * 10f).toInt().coerceIn(0, 20),
-            20,
-            { "%.1f".format(java.util.Locale.US, it / 10f) },
-            startLabel = "0,0",
-            endLabel = "2,0",
-          ) {
-            prefs.casSharpness = it / 10f
-            refresh()
-            showRuntimeGraphics()
-          }
-        }
-        6 -> { prefs.nis = !prefs.nis; refresh(); showRuntimeGraphics() }
-        7 -> {
-          showSeriesXSlider(
-            "Nitidez NIS",
-            (prefs.nisSharpness * 100f).toInt().coerceIn(0, 100),
-            100,
-            { "$it%" },
-            startLabel = "0%",
-            endLabel = "100%",
-          ) {
-            prefs.nisSharpness = it / 100f
-            refresh()
-            showRuntimeGraphics()
-          }
-        }
-
-      }
-    }
+  private fun showMenu() {
+    if (editorBar != null) return
+    showQuickPanel()
   }
+
+
+
 
   /** The players and their currently assigned controllers. */
   /** The players the core has a controller plugged in for (bit n: player n + 1). */

@@ -64,6 +64,8 @@ import com.rfandango.haku_x.HakuXTaskScope
 import com.rfandango.haku_x.data.XisoConverter
 import com.rfandango.haku_x.data.Updates
 import com.rfandango.haku_x.ui.common.ActionItem
+import com.rfandango.haku_x.ui.common.BluishNavBackground
+import com.rfandango.haku_x.ui.common.BluishNavBorder
 import com.rfandango.haku_x.ui.common.ChoiceDialog
 import com.rfandango.haku_x.ui.common.ConfirmDialog
 import com.rfandango.haku_x.ui.common.DeleteButton
@@ -267,7 +269,7 @@ fun SettingsScreen(
       Row(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp)) {
         Column(
           Modifier.width(116.dp).fillMaxSize().verticalScroll(rememberScrollState()).clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF09110B)).border(1.dp, Color(0xFF284B30), RoundedCornerShape(12.dp))
+            .background(BluishNavBackground).border(1.dp, BluishNavBorder, RoundedCornerShape(12.dp))
             .padding(5.dp),
           verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(5.dp),
         ) {
@@ -553,28 +555,70 @@ fun SettingsScreen(
 
       if (selectedSettingsCategory == "graphics") {
       Section(stringResource(R.string.settings_section_graphics))
-      SwitchItem(
-        title = "Carregar texturas personalizadas (PNG)",
-        summary = "Substitui texturas do jogo por arquivos PNG da pasta selecionada. Aplicado ao iniciar o jogo.",
-        checked = customTexturesEnabled,
-        onChange = { customTexturesEnabled = it; prefs.customTexturesEnabled = it },
-      )
+      Section("UPSCALING")
       ListItem(
-        headlineContent = { Text("Pasta de texturas personalizadas") },
-        supportingContent = { Text(customTexturesFolder?.let { Storage.folderLabel(context, it) } ?: "Nenhuma pasta selecionada") },
-        modifier = Modifier.clickable { pickCustomTexturesFolder.launch(customTexturesFolder) },
-      )
-      ListItem(
-        headlineContent = { Text("Lossless Scaling · Frame Generation") },
+        headlineContent = { Text(stringResource(R.string.settings_upscale)) },
         supportingContent = {
           Text(
-            if (lsfgDllPath.isNotBlank() && File(lsfgDllPath).isFile)
-              "DLL importada: ${File(lsfgDllPath).name} · shaders guardados nos dados privados"
-            else "Nenhuma Lossless.dll importada · selecione a DLL Windows x64",
+            stringResource(upscaleLabel(upscale)) + ". " + stringResource(R.string.settings_upscale_desc) + " " +
+              stringResource(R.string.settings_applies_next_start)
           )
         },
-        modifier = Modifier.clickable { pickLsfgDll.launch(arrayOf("*/*")) },
+        modifier = Modifier.clickable { upscaleDialog = true },
       )
+      SwitchItem(
+        title = stringResource(R.string.settings_nis),
+        summary = stringResource(R.string.settings_nis_desc) + " " + stringResource(R.string.settings_applies_next_start),
+        checked = nis,
+        onChange = { nis = it; prefs.nis = it },
+      )
+      GraphicsSlider(
+        title = stringResource(R.string.settings_nis_sharpness),
+        valueLabel = "${(nisSharpness * 100).toInt()}%",
+        value = nisSharpness * 100f,
+        valueRange = 0f..100f,
+        steps = 9,
+        startLabel = "0%",
+        endLabel = "100%",
+        onValueChange = { nisSharpness = it / 100f; prefs.nisSharpness = nisSharpness },
+        enabled = nis,
+      )
+      SwitchItem(
+        title = stringResource(R.string.settings_cas),
+        summary = stringResource(R.string.settings_cas_desc) + " " + stringResource(R.string.settings_applies_next_start),
+        checked = cas,
+        onChange = { cas = it; prefs.cas = it },
+      )
+      GraphicsSlider(
+        title = stringResource(R.string.settings_cas_sharpness),
+        valueLabel = String.format(Locale.getDefault(), "%.1f", casSharpness),
+        value = casSharpness * 10f,
+        valueRange = 0f..20f,
+        steps = 19,
+        startLabel = "0,0",
+        endLabel = "2,0",
+        onValueChange = { casSharpness = it / 10f; prefs.casSharpness = casSharpness },
+        enabled = cas,
+      )
+      SwitchItem(
+        title = "Filtro anisotrópico",
+        summary = if (anisotropyEnabled) "Ativado · aplicado ao iniciar o jogo" else "Desativado · aplicado ao iniciar o jogo",
+        checked = anisotropyEnabled,
+        onChange = { anisotropyEnabled = it; prefs.anisotropyEnabled = it },
+      )
+      val anisotropyLevels = listOf(1, 2, 4, 8, 16)
+      GraphicsSlider(
+        title = "Nível anisotrópico",
+        valueLabel = "${anisotropyLevel}x",
+        value = anisotropyLevels.indexOf(anisotropyLevel).coerceAtLeast(0).toFloat(),
+        valueRange = 0f..4f,
+        steps = 3,
+        startLabel = "1x",
+        endLabel = "16x",
+        onValueChange = { anisotropyLevel = anisotropyLevels[it.toInt().coerceIn(0, 4)]; prefs.anisotropyLevel = anisotropyLevel },
+        enabled = anisotropyEnabled,
+      )
+      Section("RESOLUÇÃO")
       GraphicsSlider(
         title = stringResource(R.string.settings_scale),
         valueLabel = String.format(Locale.getDefault(), "%.1fx · %d×%d", scaleHalfSteps / 2f,
@@ -593,65 +637,31 @@ fun SettingsScreen(
         checked = fxaa,
         onChange = { fxaa = it; prefs.fxaa = it },
       )
+      Section("TEXTURAS")
       SwitchItem(
-        title = stringResource(R.string.settings_nis),
-        summary = stringResource(R.string.settings_nis_desc) + " " + stringResource(R.string.settings_applies_next_start),
-        checked = nis,
-        onChange = { nis = it; prefs.nis = it },
-      )
-      GraphicsSlider(
-        title = stringResource(R.string.settings_nis_sharpness),
-        valueLabel = "${(nisSharpness * 100).toInt()}%",
-        value = nisSharpness * 100f,
-        valueRange = 0f..100f,
-        steps = 9,
-        startLabel = "0%",
-        endLabel = "100%",
-        onValueChange = { nisSharpness = it / 100f; prefs.nisSharpness = nisSharpness },
-      )
-      SwitchItem(
-        title = stringResource(R.string.settings_cas),
-        summary = stringResource(R.string.settings_cas_desc) + " " + stringResource(R.string.settings_applies_next_start),
-        checked = cas,
-        onChange = { cas = it; prefs.cas = it },
-      )
-      GraphicsSlider(
-        title = stringResource(R.string.settings_cas_sharpness),
-        valueLabel = String.format(Locale.getDefault(), "%.1f", casSharpness),
-        value = casSharpness * 10f,
-        valueRange = 0f..20f,
-        steps = 19,
-        startLabel = "0,0",
-        endLabel = "2,0",
-        onValueChange = { casSharpness = it / 10f; prefs.casSharpness = casSharpness },
-      )
-      SwitchItem(
-        title = "Filtro anisotrópico",
-        summary = if (anisotropyEnabled) "Ativado · aplicado ao iniciar o jogo" else "Desativado · aplicado ao iniciar o jogo",
-        checked = anisotropyEnabled,
-        onChange = { anisotropyEnabled = it; prefs.anisotropyEnabled = it },
-      )
-      val anisotropyLevels = listOf(1, 2, 4, 8, 16)
-      GraphicsSlider(
-        title = "Nível anisotrópico",
-        valueLabel = "${anisotropyLevel}x",
-        value = anisotropyLevels.indexOf(anisotropyLevel).coerceAtLeast(0).toFloat(),
-        valueRange = 0f..4f,
-        steps = 3,
-        startLabel = "1x",
-        endLabel = "16x",
-        onValueChange = { anisotropyLevel = anisotropyLevels[it.toInt().coerceIn(0, 4)]; prefs.anisotropyLevel = anisotropyLevel },
+        title = "Carregar texturas personalizadas (PNG)",
+        summary = "Substitui texturas do jogo por arquivos PNG da pasta selecionada. Aplicado ao iniciar o jogo.",
+        checked = customTexturesEnabled,
+        onChange = { customTexturesEnabled = it; prefs.customTexturesEnabled = it },
       )
       ListItem(
-        headlineContent = { Text(stringResource(R.string.settings_upscale)) },
+        headlineContent = { Text("Pasta de texturas personalizadas") },
+        supportingContent = { Text(customTexturesFolder?.let { Storage.folderLabel(context, it) } ?: "Nenhuma pasta selecionada") },
+        modifier = Modifier.clickable { pickCustomTexturesFolder.launch(customTexturesFolder) },
+      )
+      Section("FRAME GENERATION")
+      ListItem(
+        headlineContent = { Text("Lossless Scaling · Frame Generation") },
         supportingContent = {
           Text(
-            stringResource(upscaleLabel(upscale)) + ". " + stringResource(R.string.settings_upscale_desc) + " " +
-              stringResource(R.string.settings_applies_next_start)
+            if (lsfgDllPath.isNotBlank() && File(lsfgDllPath).isFile)
+              "DLL importada: ${File(lsfgDllPath).name} · shaders guardados nos dados privados"
+            else "Nenhuma Lossless.dll importada · selecione a DLL Windows x64",
           )
         },
-        modifier = Modifier.clickable { upscaleDialog = true },
+        modifier = Modifier.clickable { pickLsfgDll.launch(arrayOf("*/*")) },
       )
+      Section("OUTROS")
       SwitchItem(
         title = stringResource(R.string.settings_async_shaders),
         summary = stringResource(R.string.settings_async_shaders_desc) + " " +
@@ -703,6 +713,12 @@ fun SettingsScreen(
               )
             }
           }
+        },
+      )
+      ListItem(
+        headlineContent = { Text("Sobre o HakuX") },
+        supportingContent = {
+          Text("HakuX FSR · Build 420 SGSR2 · versão ${Updates.installedVersion(context)}\nReviva os clássicos. Com qualidade ainda maior.")
         },
       )
 

@@ -1,16 +1,17 @@
 package com.rfandango.haku_x.ui.library
 
+import android.content.Context
 import android.content.res.Configuration
 import android.net.Uri
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -31,32 +31,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,35 +60,28 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -105,7 +91,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -117,6 +103,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rfandango.haku_x.R
+import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.DiscInfo
 import com.rfandango.haku_x.data.Game
 import com.rfandango.haku_x.data.GameOverrides
@@ -125,16 +112,29 @@ import com.rfandango.haku_x.data.SaveStateStore
 import com.rfandango.haku_x.data.Updates
 import com.rfandango.haku_x.data.XisoConverter
 import com.rfandango.haku_x.ui.common.ConfirmDialog
+import com.rfandango.haku_x.ui.common.HakuXGreen
 import com.rfandango.haku_x.ui.common.ProgressBlock
-import com.rfandango.haku_x.ui.common.ThumbnailShape
+import com.rfandango.haku_x.ui.common.XboxSphere
 import com.rfandango.haku_x.ui.common.fractionOf
 import com.rfandango.haku_x.ui.common.rememberFocusOnShow
 import com.rfandango.haku_x.ui.update.UpdateDialog
 
+/** Which library view the navigation asked for (sidebar / bottom bar). */
+enum class LibraryFilter { ALL, FAVORITES, HISTORY }
+
+/**
+ * The home, following the approved redesign: the logo and the green X sphere
+ * up top (wifi only, no settings gear, no tech on the home), the featured
+ * game's hero with Jogar / Mais Opções, the "Em destaque" cover carousel,
+ * the "Biblioteca" grid, and the slogan at the bottom. Configuration lives
+ * in the sidebar / bottom bar, not here.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
+  filter: LibraryFilter = LibraryFilter.ALL,
   onLaunch: (Game) -> Unit,
+  /** Only used when no games folder is set yet (the empty message's action). */
   onOpenSettings: () -> Unit,
   onGameSettings: (Game, DiscInfo?) -> Unit,
   /** Start the game right into a savestate: its store and slot. */
@@ -147,7 +147,7 @@ fun LibraryScreen(
 ) {
   val state by vm.state.collectAsStateWithLifecycle()
   val context = LocalContext.current
-  val prefs = remember { com.rfandango.haku_x.data.AppPrefs(context) }
+  val prefs = remember { AppPrefs(context) }
   val coverScale = prefs.libraryCoverScale
   val update by Updates.available.collectAsStateWithLifecycle()
   var updateDialog by remember { mutableStateOf(false) }
@@ -161,87 +161,88 @@ fun LibraryScreen(
   }
 
   val screenLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+  val info = state.info
+  fun gameKeyFor(game: Game) =
+    GameOverrides.gameKey(info[game.uri]?.titleId ?: 0L, info[game.uri]?.version ?: 0L, game.relativePath)
+  var favoritesTick by remember { mutableStateOf(0) }
+  val favoriteKeys = remember(favoritesTick) { prefs.favoriteGameKeys }
+  val games = when (filter) {
+    LibraryFilter.ALL -> state.visibleGames
+    LibraryFilter.FAVORITES -> state.visibleGames.filter { gameKeyFor(it) in favoriteKeys }
+    LibraryFilter.HISTORY -> prefs.recentGameKeys.mapNotNull { key -> state.visibleGames.find { gameKeyFor(it) == key } }
+  }
+  // Launching records the game as recently played (the Histórico filter).
+  val launch: (Game) -> Unit = { game ->
+    prefs.recordRecentGame(gameKeyFor(game))
+    onLaunch(game)
+  }
+
   Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) { padding ->
     Column(Modifier.padding(padding).fillMaxSize()) {
-      Column(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
-          .clip(RoundedCornerShape(14.dp))
-          .background(Brush.linearGradient(listOf(Color(0xFF064016), Color(0xFF0B170E), Color(0xFF050806))))
-          .border(1.dp, Color(0xFF39FF14), RoundedCornerShape(14.dp))
-          .padding(horizontal = 14.dp, vertical = if (screenLandscape) 3.dp else 10.dp),
-      ) {
-        Text("HakuX FSR", style = if (screenLandscape) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, color = Color.White)
-        if (!screenLandscape) Text("XBOX GAME LIBRARY  •  ORGANIZADO, FUNCIONAL E TECNOLÓGICO",
-          style = MaterialTheme.typography.labelSmall, color = Color(0xFF9BFF91), letterSpacing = 0.7.sp)
-      }
-      // In landscape the search field is hidden to free vertical space.
-      // Keep the navigation/action icons in a full touch-target row.
       Row(
-        Modifier.fillMaxWidth()
-          .padding(horizontal = 4.dp)
-          .then(if (screenLandscape) Modifier.height(48.dp) else Modifier),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
+        XboxSphere(size = 38.dp)
+        Spacer(Modifier.width(10.dp))
+        Column {
+          Text("HakuX", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White)
+          Text("Xbox Classic Emulator", style = MaterialTheme.typography.labelSmall, color = Color(0xFF9BFF91))
+        }
+        Spacer(Modifier.weight(1f))
         if (!screenLandscape) {
-          IconButton(onClick = { if (state.dashboard) onDashboard() else dashboardAsk = true }, modifier = Modifier.padding(end = 4.dp)) {
+          IconButton(onClick = { if (state.dashboard) onDashboard() else dashboardAsk = true }) {
             Icon(Icons.Filled.Home, contentDescription = stringResource(R.string.library_dashboard))
           }
-          Spacer(Modifier.weight(1f))
-          if (update != null) IconButton(onClick = { updateDialog = true }) {
-            Icon(painterResource(R.drawable.ic_update), contentDescription = stringResource(R.string.update_available_icon), tint = MaterialTheme.colorScheme.primary)
-          }
-        } else Spacer(Modifier.weight(1f))
+        }
+        if (update != null) IconButton(onClick = { updateDialog = true }) {
+          Icon(painterResource(R.drawable.ic_update), contentDescription = stringResource(R.string.update_available_icon), tint = MaterialTheme.colorScheme.primary)
+        }
         // the folders listed again, as a pull does (a controller can't pull)
-        IconButton(onClick = vm::refresh, modifier = Modifier.padding(start = 4.dp)) {
+        IconButton(onClick = vm::refresh) {
           Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.library_refresh))
         }
-        IconButton(onClick = onOpenSettings) {
-          Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.settings_title))
-        }
-      }
-      Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Row(
-          modifier = Modifier.clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF0B140D))
-            .border(1.dp, Color(0xFF284B30), RoundedCornerShape(12.dp))
-            .padding(3.dp),
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          listOf("grid", "list", "carousel").forEach { mode ->
-            val selected = state.viewMode == mode
-            IconButton(
-              onClick = { vm.setViewMode(mode) },
-              modifier = Modifier.size(40.dp).clip(RoundedCornerShape(9.dp))
-                .background(if (selected) Color(0xFF183F20) else Color.Transparent),
-            ) {
-              LibraryViewModeIcon(
-                mode = mode,
-                tint = if (selected) Color(0xFF9BFF91) else MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
-        }
+        Icon(Icons.Filled.Wifi, contentDescription = null, tint = Color(0xFF9AA5B1), modifier = Modifier.padding(horizontal = 6.dp))
       }
       // The pull's indicator follows the refresh (under the loading dialog):
       // it only goes once isRefreshing has been true.
       PullToRefreshBox(
         isRefreshing = state.loading,
         onRefresh = vm::refresh,
-        modifier = Modifier.weight(1f).fillMaxWidth().padding(top = if (screenLandscape) 0.dp else 4.dp),
+        modifier = Modifier.weight(1f).fillMaxWidth(),
       ) {
-        val games = state.visibleGames
         when {
           state.loading -> Unit
           !state.folderReady -> Message(stringResource(R.string.library_no_folder)) {
             TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.settings_games_folder_title)) }
           }
-          games.isEmpty() -> Message(stringResource(R.string.library_empty_games))
-          else -> GameList(games, state.info, state.icons, state.covers, state.viewMode, coverScale, onLaunch, onGameSettings, onLoadState, onMods, vm::askConvert, vm::setCustomCover)
+          games.isEmpty() -> Message(
+            when (filter) {
+              LibraryFilter.FAVORITES -> "Nenhum jogo favorito ainda — segure um jogo para adicioná-lo aos favoritos."
+              LibraryFilter.HISTORY -> "Nenhum jogo jogado recentemente."
+              else -> stringResource(R.string.library_empty_games)
+            },
+          )
+          else -> HomeLibrary(
+            games = games,
+            info = state.info,
+            icons = state.icons,
+            covers = state.covers,
+            coverScale = coverScale,
+            landscape = screenLandscape,
+            favoriteKeys = favoriteKeys,
+            onToggleFavorite = { game ->
+              val key = gameKeyFor(game)
+              prefs.favoriteGameKeys = if (key in favoriteKeys) favoriteKeys - key else favoriteKeys + key
+              favoritesTick++
+            },
+            onLaunch = launch,
+            onGameSettings = onGameSettings,
+            onLoadState = onLoadState,
+            onMods = onMods,
+            onConvert = vm::askConvert,
+            onSetCustomCover = vm::setCustomCover,
+          )
         }
       }
     }
@@ -271,37 +272,381 @@ fun LibraryScreen(
   state.dashboardInstall?.let { DashboardInstallDialog(it, onStart = onDashboard, onDismiss = vm::dismissDashboardInstall) }
 }
 
-/** Compact, purpose-drawn symbols for the three library layouts. */
+/**
+ * The home's content: the featured hero, the "Em destaque" cover carousel,
+ * the "Biblioteca" grid, and the slogan. Cards stay cheap to compose (a
+ * bordered box, a bitmap the view model decoded, the long-press menu
+ * composed only while it is open); with a controller the focused card is
+ * outlined in green, A starts its game, Y or select (or holding A) opens
+ * its menu.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LibraryViewModeIcon(mode: String, tint: Color) {
-  androidx.compose.foundation.Canvas(Modifier.size(22.dp)) {
-    val stroke = 1.8.dp.toPx()
-    val gap = 2.2.dp.toPx()
-    when (mode) {
-      "grid" -> {
-        val cell = (size.width - gap) / 2f
-        for (row in 0..1) for (column in 0..1) {
-          drawRoundRect(
-            color = tint,
-            topLeft = androidx.compose.ui.geometry.Offset(column * (cell + gap), row * (cell + gap)),
-            size = androidx.compose.ui.geometry.Size(cell, cell),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(stroke),
-          )
-        }
-      }
-      "list" -> {
-        for (row in 0..2) {
-          val y = row * (size.height / 3f) + 3.dp.toPx()
-          drawCircle(tint, radius = 1.5.dp.toPx(), center = androidx.compose.ui.geometry.Offset(2.dp.toPx(), y))
-          drawLine(tint, androidx.compose.ui.geometry.Offset(7.dp.toPx(), y), androidx.compose.ui.geometry.Offset(size.width - 1.dp.toPx(), y), strokeWidth = stroke)
-        }
-      }
-      else -> {
-        drawRoundRect(tint.copy(alpha = 0.55f), topLeft = androidx.compose.ui.geometry.Offset(1.dp.toPx(), 4.dp.toPx()), size = androidx.compose.ui.geometry.Size(13.dp.toPx(), 15.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()), style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
-        drawRoundRect(tint, topLeft = androidx.compose.ui.geometry.Offset(7.dp.toPx(), 2.dp.toPx()), size = androidx.compose.ui.geometry.Size(14.dp.toPx(), 17.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()), style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+private fun HomeLibrary(
+  games: List<Game>,
+  info: Map<Uri, DiscInfo>,
+  icons: Map<Uri, ImageBitmap>,
+  covers: Map<Uri, ImageBitmap>,
+  coverScale: Float,
+  landscape: Boolean,
+  favoriteKeys: Set<String>,
+  onToggleFavorite: (Game) -> Unit,
+  onLaunch: (Game) -> Unit,
+  onGameSettings: (Game, DiscInfo?) -> Unit,
+  onLoadState: (Game, SaveStateStore, Int) -> Unit,
+  onMods: (Game, DiscInfo) -> Unit,
+  onConvert: (Game) -> Unit,
+  onSetCustomCover: (Game, DiscInfo?, Uri) -> Unit,
+) {
+  var menuFor by remember { mutableStateOf<Uri?>(null) }
+  var statesFor by remember { mutableStateOf<Pair<Game, SaveStateStore>?>(null) }
+  val context = LocalContext.current
+  var coverTarget by remember { mutableStateOf<Pair<Game, DiscInfo?>?>(null) }
+  val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val target = coverTarget
+    coverTarget = null
+    if (uri != null && target != null) onSetCustomCover(target.first, target.second, uri)
+  }
+  val haptics = LocalHapticFeedback.current
+  val colors = MaterialTheme.colorScheme
+  val carouselState = rememberLazyListState()
+  var carouselIndex by remember { mutableStateOf(0) }
+  LaunchedEffect(carouselState, games.size) {
+    snapshotFlow { carouselState.firstVisibleItemIndex }.collect { carouselIndex = it }
+  }
+  val featured = games.firstOrNull()
+  fun gameKeyFor(game: Game) =
+    GameOverrides.gameKey(info[game.uri]?.titleId ?: 0L, info[game.uri]?.version ?: 0L, game.relativePath)
+
+  LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+    if (featured != null) {
+      item(key = "hero") {
+        HeroCard(
+          game = featured,
+          disc = info[featured.uri],
+          cover = covers[featured.uri],
+          icon = icons[featured.uri],
+          landscape = landscape,
+          onLaunch = onLaunch,
+          onGameSettings = onGameSettings,
+          onLongClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            menuFor = featured.uri
+          },
+        )
       }
     }
+    item(key = "featured-label") {
+      Text("EM DESTAQUE", Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+    }
+    item(key = "featured-carousel") {
+      BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cardWidth = if (landscape) 200.dp else 150.dp
+        val side = ((maxWidth - cardWidth) / 2).coerceAtLeast(12.dp)
+        LazyRow(
+          state = carouselState,
+          flingBehavior = rememberSnapFlingBehavior(carouselState),
+          modifier = Modifier.fillMaxWidth().height(if (landscape) 250.dp else 210.dp),
+          contentPadding = PaddingValues(horizontal = side),
+          horizontalArrangement = Arrangement.spacedBy(18.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          itemsIndexed(games, key = { _, game -> game.uri.toString() }) { index, game ->
+            FeaturedCard(
+              game = game,
+              disc = info[game.uri],
+              cover = covers[game.uri],
+              icon = icons[game.uri],
+              index = index,
+              selectedIndex = carouselIndex,
+              landscape = landscape,
+              coverScale = coverScale,
+              onLaunch = onLaunch,
+              onLongClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                menuFor = game.uri
+              },
+            )
+          }
+        }
+      }
+    }
+    item(key = "library-label") {
+      Text("BIBLIOTECA", Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+    }
+    val columns = if (landscape) 4 else 2
+    items(games.chunked(columns), key = { row -> row.first().uri.toString() }) { row ->
+      Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (game in row) {
+          GridCard(
+            game = game,
+            disc = info[game.uri],
+            cover = covers[game.uri],
+            icon = icons[game.uri],
+            coverScale = coverScale,
+            modifier = Modifier.weight(1f),
+            onLaunch = onLaunch,
+            onLongClick = {
+              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+              menuFor = game.uri
+            },
+          )
+        }
+        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+      }
+      Spacer(Modifier.height(8.dp))
+    }
+    item(key = "footer") {
+      Text(
+        "Reviva os clássicos. Com qualidade ainda maior.",
+        Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.bodyMedium.copy(color = HakuXGreen),
+        textAlign = TextAlign.Center,
+      )
+    }
+  }
+
+  menuFor?.let { uri ->
+    val game = games.find { it.uri == uri } ?: return@let
+    val disc = info[uri]
+    GameMenu(
+      game = game,
+      disc = disc,
+      context = context,
+      isFavorite = gameKeyFor(game) in favoriteKeys,
+      onDismiss = { menuFor = null },
+      onToggleFavorite = { onToggleFavorite(game) },
+      onPickCover = { coverTarget = game to disc; coverPicker.launch(arrayOf("image/*")) },
+      onSettings = { onGameSettings(game, disc) },
+      onLoadState = { store -> statesFor = game to store },
+      onMods = { if (disc != null) onMods(game, disc) },
+      onConvert = { onConvert(game) },
+    )
+  }
+  statesFor?.let { (game, store) ->
+    LoadStatesDialog(
+      title = game.title,
+      store = store,
+      onLoad = { slot -> statesFor = null; onLoadState(game, store, slot) },
+      onDismiss = { statesFor = null },
+    )
+  }
+}
+
+/** The featured game's hero: its cover full-bleed, title, Jogar / Mais Opções. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HeroCard(
+  game: Game,
+  disc: DiscInfo?,
+  cover: ImageBitmap?,
+  icon: ImageBitmap?,
+  landscape: Boolean,
+  onLaunch: (Game) -> Unit,
+  onGameSettings: (Game, DiscInfo?) -> Unit,
+  onLongClick: () -> Unit,
+) {
+  Box(
+    Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+      .height(if (landscape) 200.dp else 240.dp)
+      .clip(RoundedCornerShape(18.dp))
+      .background(Color(0xFF0B170E))
+      .combinedClickable(onClick = { onLaunch(game) }, onLongClick = onLongClick),
+  ) {
+    if (cover != null) {
+      Image(cover, contentDescription = "${game.title} — capa", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    } else if (icon != null) {
+      Image(icon, contentDescription = "${game.title} — ícone", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(24.dp))
+    }
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000), Color(0xE6000000)))))
+    Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
+      Text(
+        game.title,
+        style = if (landscape) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+        color = Color.White,
+        fontWeight = FontWeight.Bold,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+      if (disc != null && disc.titleId != 0L) {
+        IdLine(disc, SMALL_PRINT.copy(fontFamily = FontFamily.Monospace, color = Color(0xFFB8C8B8)))
+      }
+      Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Button(
+          onClick = { onLaunch(game) },
+          colors = ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
+          shape = RoundedCornerShape(10.dp),
+        ) {
+          Icon(Icons.Filled.PlayArrow, contentDescription = null)
+          Spacer(Modifier.width(6.dp))
+          Text("Jogar", fontWeight = FontWeight.Bold)
+        }
+        OutlinedButton(
+          onClick = { onGameSettings(game, disc) },
+          colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
+          shape = RoundedCornerShape(10.dp),
+        ) {
+          Text("Mais Opções")
+        }
+      }
+    }
+  }
+}
+
+/** One card of the "Em destaque" carousel, with the 3D perspective of the old cover flow. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FeaturedCard(
+  game: Game,
+  disc: DiscInfo?,
+  cover: ImageBitmap?,
+  icon: ImageBitmap?,
+  index: Int,
+  selectedIndex: Int,
+  landscape: Boolean,
+  coverScale: Float,
+  onLaunch: (Game) -> Unit,
+  onLongClick: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val shape = remember { RoundedCornerShape(16.dp) }
+  val offset = index - selectedIndex
+  var focused by remember { mutableStateOf(false) }
+  val selected = index == selectedIndex
+  Box(
+    Modifier.width(if (landscape) 200.dp else 150.dp).height(if (landscape) 250.dp else 210.dp)
+      .graphicsLayer {
+        rotationY = (-offset * 24f).coerceIn(-48f, 48f)
+        val depthScale = 1f - (offset.absoluteValue * 0.10f).coerceAtMost(0.30f)
+        scaleX = depthScale
+        scaleY = depthScale
+        cameraDistance = 18f * density
+      }
+      .clip(shape)
+      .background(Color(0xFF080D09))
+      .border(if (selected || focused) 2.dp else 1.dp, if (selected || focused) HakuXGreen else colors.outlineVariant, shape)
+      .onFocusChanged { focused = it.isFocused }
+      .onKeyEvent { e ->
+        if (e.key != Key.ButtonY && e.key != Key.Menu) return@onKeyEvent false
+        if (e.type == KeyEventType.KeyUp) onLongClick()
+        true
+      }
+      .combinedClickable(onClick = { onLaunch(game) }, onLongClick = onLongClick),
+  ) {
+    Column(Modifier.fillMaxSize()) {
+      Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+        SeriesXGameCover(game, cover, icon, Modifier.width((if (landscape) 52.dp else 41.dp) * coverScale).height((if (landscape) 45.dp else 58.dp) * coverScale))
+      }
+      Column(
+        Modifier.fillMaxWidth()
+          .background(Color(0xE908100B))
+          .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        Text(game.title, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        if (disc != null && disc.titleId != 0L) {
+          IdLine(disc, SMALL_PRINT.copy(fontFamily = FontFamily.Monospace, color = Color(0xFFB8C8B8)))
+        }
+        Text(
+          if (selected) "A  •  INICIAR JOGO" else "SELECIONAR",
+          style = MaterialTheme.typography.labelSmall,
+          color = Color(0xFF9BE69A),
+          modifier = Modifier.padding(top = 3.dp),
+        )
+      }
+    }
+  }
+}
+
+/** One card of the "Biblioteca" grid. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GridCard(
+  game: Game,
+  disc: DiscInfo?,
+  cover: ImageBitmap?,
+  icon: ImageBitmap?,
+  coverScale: Float,
+  modifier: Modifier,
+  onLaunch: (Game) -> Unit,
+  onLongClick: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val shape = remember { RoundedCornerShape(16.dp) }
+  var focused by remember { mutableStateOf(false) }
+  val idStyle = SMALL_PRINT.copy(fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant)
+  Box(
+    modifier
+      .clip(shape)
+      .background(colors.surfaceContainerLow)
+      .border(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
+      .onFocusChanged { focused = it.isFocused }
+      .onKeyEvent { e ->
+        if (e.key != Key.ButtonY && e.key != Key.Menu) return@onKeyEvent false
+        if (e.type == KeyEventType.KeyUp) onLongClick()
+        true
+      }
+      .combinedClickable(onClick = { onLaunch(game) }, onLongClick = onLongClick),
+  ) {
+    Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      SeriesXGameCover(game, cover, icon, Modifier.width(41.dp * coverScale).height(58.dp * coverScale))
+      Text(game.title, Modifier.fillMaxWidth().padding(top = 5.dp), style = MaterialTheme.typography.labelLarge.copy(color = colors.onSurface), maxLines = 2, overflow = TextOverflow.Ellipsis)
+      if (disc != null && disc.titleId != 0L) IdLine(disc, idStyle)
+    }
+  }
+}
+
+/** The long-press menu of one game: cover, settings, load state, mods, convert, favorites. */
+@Composable
+private fun GameMenu(
+  game: Game,
+  disc: DiscInfo?,
+  context: Context,
+  isFavorite: Boolean,
+  onDismiss: () -> Unit,
+  onToggleFavorite: () -> Unit,
+  onPickCover: () -> Unit,
+  onSettings: () -> Unit,
+  onLoadState: (SaveStateStore) -> Unit,
+  onMods: () -> Unit,
+  onConvert: () -> Unit,
+) {
+  val key = remember(game.uri, disc) { GameOverrides.gameKey(disc?.titleId ?: 0L, disc?.version ?: 0L, game.relativePath) }
+  val store = remember(key) { SaveStateStore(context, key, game.uri.toString()) }
+  val hasStates = remember(store) { store.saved().isNotEmpty() }
+  DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
+    DropdownMenuItem(
+      text = { Text(if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos") },
+      leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
+      onClick = { onDismiss(); onToggleFavorite() },
+    )
+    DropdownMenuItem(
+      text = { Text("Escolher capa personalizada") },
+      leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
+      onClick = { onDismiss(); onPickCover() },
+    )
+    DropdownMenuItem(
+      text = { Text(stringResource(R.string.library_menu_settings)) },
+      leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+      modifier = Modifier.focusRequester(rememberFocusOnShow()),
+      onClick = { onDismiss(); onSettings() },
+    )
+    if (hasStates) DropdownMenuItem(
+      text = { Text(stringResource(R.string.library_menu_load_state)) },
+      leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+      onClick = { onDismiss(); onLoadState(store) },
+    )
+    if (disc != null && disc.titleId != 0L) DropdownMenuItem(
+      text = { Text(if (ModCatalog.has(context, key)) "Mods e patches / atualizar catálogo" else "Baixar mods e patches") },
+      leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
+      onClick = { onDismiss(); onMods() },
+    )
+    if (disc?.isFullDump == true) DropdownMenuItem(
+      text = { Text(stringResource(R.string.library_menu_convert)) },
+      leadingIcon = { Icon(Icons.Filled.Build, contentDescription = null) },
+      onClick = { onDismiss(); onConvert() },
+    )
   }
 }
 
@@ -389,225 +734,6 @@ private fun SeriesXGameCover(
         color = Color(0xFF9BE69A),
       )
     }
-  }
-}
-
-/**
- * The games, as cards. A fast scroll brings several cards in a frame, and the
- * debug build's Compose code runs interpreted (a debuggable app is never
- * compiled ahead of time), so each card is kept cheap to compose: a bordered
- * box rather than an OutlinedCard's Surface, its icon a bitmap the view model
- * decoded, the ID and the region flags one text, painters and strings shared
- * by every card, and the long-press menu composed only while it is open.
- * With a controller the focused card is outlined in green; A starts its game,
- * Y or select (or holding A) opens its menu.
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun GameList(
-  games: List<Game>,
-  info: Map<Uri, DiscInfo>,
-  icons: Map<Uri, ImageBitmap>,
-  covers: Map<Uri, ImageBitmap>,
-  viewMode: String,
-  coverScale: Float,
-  onLaunch: (Game) -> Unit,
-  onGameSettings: (Game, DiscInfo?) -> Unit,
-  onLoadState: (Game, SaveStateStore, Int) -> Unit,
-  onMods: (Game, DiscInfo) -> Unit,
-  onConvert: (Game) -> Unit,
-  onSetCustomCover: (Game, DiscInfo?, Uri) -> Unit,
-) {
-  var menuFor by remember { mutableStateOf<Uri?>(null) }
-  var statesFor by remember { mutableStateOf<Pair<Game, SaveStateStore>?>(null) }
-  val context = LocalContext.current
-  var coverTarget by remember { mutableStateOf<Pair<Game, DiscInfo?>?>(null) }
-  val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-    val target = coverTarget
-    coverTarget = null
-    if (uri != null && target != null) onSetCustomCover(target.first, target.second, uri)
-  }
-  val haptics = LocalHapticFeedback.current
-  val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-  val colors = MaterialTheme.colorScheme
-  val shape = remember { RoundedCornerShape(16.dp) }
-  val carouselState = rememberLazyListState()
-  var carouselIndex by remember { mutableStateOf(0) }
-  LaunchedEffect(carouselState, games.size) {
-    snapshotFlow { carouselState.firstVisibleItemIndex }.collect { carouselIndex = it }
-  }
-  val titleStyle = MaterialTheme.typography.titleMedium.copy(color = colors.onSurface)
-  val idStyle = SMALL_PRINT.copy(fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant)
-
-  @Composable
-  fun GameEntry(game: Game, gameIndex: Int = 0) {
-    val disc = info[game.uri]
-    var focused by remember { mutableStateOf(false) }
-    val cardWidth = if (landscape) 270.dp else 176.dp
-    val coverWidth = (if (landscape) 52.dp else 41.dp) * coverScale
-    val coverHeight = (if (landscape) 45.dp else 58.dp) * coverScale
-    val carouselOffset = gameIndex - carouselIndex
-    val cardModifier = Modifier
-      .then(if (viewMode == "carousel") Modifier.width(cardWidth).height(if (landscape) 245.dp else 300.dp).graphicsLayer {
-        rotationY = (-carouselOffset * 24f).coerceIn(-48f, 48f)
-        val depthScale = 1f - (carouselOffset.absoluteValue * 0.10f).coerceAtMost(0.30f)
-        scaleX = depthScale
-        scaleY = depthScale
-        cameraDistance = 18f * density
-      } else Modifier.fillMaxWidth())
-      .clip(shape)
-      .background(colors.surfaceContainerLow)
-      .border(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
-      .onFocusChanged { focused = it.isFocused }
-      .onKeyEvent { e ->
-        if (e.key != Key.ButtonY && e.key != Key.Menu) return@onKeyEvent false
-        if (e.type == KeyEventType.KeyUp) menuFor = game.uri
-        true
-      }
-      .combinedClickable(
-        onClick = { onLaunch(game) },
-        onLongClick = {
-          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-          menuFor = game.uri
-        },
-      )
-    Box(cardModifier) {
-      if (viewMode == "carousel") {
-        // Keep the 3D artwork completely unobstructed; all labels live in a
-        // dedicated footer below the cover, including on the side cards.
-        Column(Modifier.fillMaxSize().background(Color(0xFF080D09))) {
-          Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-            SeriesXGameCover(game, covers[game.uri], icons[game.uri], Modifier.width((if (landscape) 52.dp else 41.dp) * coverScale).height((if (landscape) 45.dp else 58.dp) * coverScale))
-          }
-          Column(
-            Modifier.fillMaxWidth()
-              .background(Color(0xE908100B))
-              .padding(horizontal = 10.dp, vertical = if (landscape) 7.dp else 9.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-          ) {
-            Text(
-              game.title,
-              style = if (landscape) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
-              color = Color.White,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-              textAlign = TextAlign.Center,
-            )
-            if (disc != null && disc.titleId != 0L) {
-              IdLine(disc, idStyle.copy(color = Color(0xFFB8C8B8)))
-            }
-            Text(
-              if (gameIndex == carouselIndex) "A  •  INICIAR JOGO" else "SELECIONAR",
-              style = MaterialTheme.typography.labelSmall,
-              color = Color(0xFF9BE69A),
-              modifier = Modifier.padding(top = 3.dp),
-            )
-          }
-        }
-      } else if (viewMode == "grid") {
-        Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-          SeriesXGameCover(game, covers[game.uri], icons[game.uri], Modifier.width(coverWidth).height(coverHeight))
-          Text(game.title, Modifier.fillMaxWidth().padding(top = 5.dp), style = MaterialTheme.typography.labelLarge.copy(color = colors.onSurface), maxLines = 2, overflow = TextOverflow.Ellipsis)
-          if (disc != null && disc.titleId != 0L) IdLine(disc, idStyle)
-        }
-      } else {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = if (landscape) 6.dp else 7.dp), verticalAlignment = Alignment.CenterVertically) {
-          SeriesXGameCover(game, covers[game.uri], icons[game.uri], Modifier.width(36.dp * coverScale).height(36.dp * coverScale))
-          Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
-            Text(game.title, style = titleStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (disc != null && disc.titleId != 0L) IdLine(disc, idStyle)
-          }
-        }
-      }
-      if (menuFor == game.uri) {
-        val key = remember(game.uri, disc) { GameOverrides.gameKey(disc?.titleId ?: 0L, disc?.version ?: 0L, game.relativePath) }
-        val store = remember(key) { SaveStateStore(context, key, game.uri.toString()) }
-        val hasStates = remember(store) { store.saved().isNotEmpty() }
-        DropdownMenu(expanded = true, onDismissRequest = { menuFor = null }) {
-          DropdownMenuItem(
-            text = { Text("Escolher capa personalizada") },
-            leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
-            onClick = { menuFor = null; coverTarget = game to disc; coverPicker.launch(arrayOf("image/*")) },
-          )
-          DropdownMenuItem(
-            text = { Text(stringResource(R.string.library_menu_settings)) },
-            leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-            modifier = Modifier.focusRequester(rememberFocusOnShow()),
-            onClick = { menuFor = null; onGameSettings(game, disc) },
-          )
-          if (hasStates) DropdownMenuItem(
-            text = { Text(stringResource(R.string.library_menu_load_state)) },
-            leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
-            onClick = { menuFor = null; statesFor = game to store },
-          )
-          if (disc != null && disc.titleId != 0L) DropdownMenuItem(
-            text = { Text(if (ModCatalog.has(context, key)) "Mods e patches / atualizar catálogo" else "Baixar mods e patches") },
-            leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
-            onClick = { menuFor = null; onMods(game, disc) },
-          )
-          if (disc?.isFullDump == true) DropdownMenuItem(
-            text = { Text(stringResource(R.string.library_menu_convert)) },
-            leadingIcon = { Icon(Icons.Filled.Build, contentDescription = null) },
-            onClick = { menuFor = null; onConvert(game) },
-          )
-        }
-      }
-    }
-  }
-
-  when (viewMode) {
-    "carousel" -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-      if (!landscape) Text("HAKUX FSR  /  3D COVER FLOW", Modifier.padding(top = 12.dp, bottom = 10.dp), style = MaterialTheme.typography.labelLarge, color = Color(0xFF9BE69A))
-      BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-        val carouselCardWidth = if (landscape) 270.dp else 176.dp
-        val side = ((maxWidth - carouselCardWidth) / 2).coerceAtLeast(12.dp)
-        LazyRow(
-          state = carouselState,
-          flingBehavior = rememberSnapFlingBehavior(carouselState),
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(horizontal = side, vertical = if (landscape) 2.dp else 12.dp),
-          horizontalArrangement = Arrangement.spacedBy(18.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) { itemsIndexed(games, key = { _, game -> game.uri.toString() }) { index, game -> GameEntry(game, index) } }
-      }
-      if (games.isNotEmpty()) {
-        Text(
-          "DESLIZE PARA EXPLORAR  •  TOQUE PARA INICIAR  •  SEGURE PARA OPÇÕES",
-          style = MaterialTheme.typography.labelSmall,
-          color = colors.onSurfaceVariant,
-          modifier = Modifier.padding(bottom = if (landscape) 2.dp else 14.dp),
-        )
-      }
-    }
-    "list" -> LazyColumn(
-      modifier = Modifier.fillMaxSize(),
-      contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      item { Text("TODOS OS JOGOS", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant) }
-      items(games, key = { it.uri.toString() }) { GameEntry(it) }
-    }
-    else -> LazyVerticalGrid(
-      columns = GridCells.Adaptive(minSize = if (landscape) 145.dp else 108.dp),
-      modifier = Modifier.fillMaxSize(),
-      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      item(span = { GridItemSpan(maxLineSpan) }) {
-        Text("TODOS OS JOGOS", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
-      }
-      items(games, key = { it.uri.toString() }) { GameEntry(it) }
-    }
-  }
-  statesFor?.let { (game, store) ->
-    LoadStatesDialog(
-      title = game.title,
-      store = store,
-      onLoad = { slot -> statesFor = null; onLoadState(game, store, slot) },
-      onDismiss = { statesFor = null },
-    )
   }
 }
 
@@ -721,118 +847,6 @@ private val REGIONS = listOf(
   Region(DiscInfo.REGION_JAPAN, "\uD83C\uDDEF\uD83C\uDDF5", "NTSC-J"),
   Region(DiscInfo.REGION_REST_OF_WORLD, "\uD83C\uDDEA\uD83C\uDDFA", "PAL"),
 )
-
-/** The title image from the game's disc, or its initial while there is none. */
-@Composable
-private fun TitleIcon(game: Game, icon: ImageBitmap?, shape: Shape, background: Color, initialColor: Color) {
-  Box(
-    Modifier
-      .size(60.dp)
-      .clip(shape)
-      .background(background),
-    contentAlignment = Alignment.Center,
-  ) {
-    if (icon != null) {
-      Image(
-        icon,
-        contentDescription = null,
-        contentScale = ContentScale.Fit,
-        modifier = Modifier.fillMaxSize(),
-      )
-    } else {
-      Text(
-        game.title.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?",
-        style = MaterialTheme.typography.titleMedium,
-        color = initialColor,
-      )
-    }
-  }
-}
-
-/**
- * The search field (query: its text to start with), slimmer than an OutlinedTextField's 56 dp
- * minimum. A controller's d-pad passes through it (sideways too while it's empty) and its A opens
- * the keyboard: the focus alone doesn't, which would cover the screen on the way to the buttons
- * beside it; a tap does. It is the state-based field: the value-based one opens the keyboard on any
- * focus.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SearchField(query: String, onQueryChange: (String) -> Unit, modifier: Modifier = Modifier) {
-  val interaction = remember { MutableInteractionSource() }
-  val shape = RoundedCornerShape(22.dp)
-  val state = rememberTextFieldState(query)
-  val change by rememberUpdatedState(onQueryChange)
-  LaunchedEffect(state) {
-    snapshotFlow { state.text.toString() }.collect { change(it) }
-  }
-  val focus = LocalFocusManager.current
-  val keyboard = LocalSoftwareKeyboardController.current
-  // A pressed: the keyboard on focus, which starts the field's input session now; off as it leaves
-  var typing by remember { mutableStateOf(false) }
-  BasicTextField(
-    state = state,
-    modifier = modifier
-      .height(44.dp)
-      .onFocusChanged { if (!it.isFocused) typing = false }
-      .onPreviewKeyEvent { e ->
-        val direction = when (e.key) {
-          Key.DirectionUp -> FocusDirection.Up
-          Key.DirectionDown -> FocusDirection.Down
-          Key.DirectionLeft -> FocusDirection.Left.takeIf { state.text.isEmpty() }
-          Key.DirectionRight -> FocusDirection.Right.takeIf { state.text.isEmpty() }
-          Key.DirectionCenter, Key.ButtonA -> {
-            if (e.type == KeyEventType.KeyUp) {
-              typing = true
-              keyboard?.show() // its session open already (the keyboard closed by back): shown again
-            }
-            return@onPreviewKeyEvent true
-          }
-          else -> null
-        } ?: return@onPreviewKeyEvent false
-        if (e.type == KeyEventType.KeyDown) focus.moveFocus(direction)
-        true
-      },
-    keyboardOptions = KeyboardOptions(showKeyboardOnFocus = typing),
-    lineLimits = TextFieldLineLimits.SingleLine,
-    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-    interactionSource = interaction,
-    decorator = { innerTextField -> SearchDecoration(state.text.toString(), innerTextField, interaction, shape) },
-  )
-}
-
-/** The search field's outline, icon and placeholder, as an outlined text field's. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SearchDecoration(
-  query: String,
-  innerTextField: @Composable () -> Unit,
-  interaction: MutableInteractionSource,
-  shape: Shape,
-) {
-  OutlinedTextFieldDefaults.DecorationBox(
-    value = query,
-    innerTextField = innerTextField,
-    enabled = true,
-    singleLine = true,
-    visualTransformation = VisualTransformation.None,
-    interactionSource = interaction,
-    placeholder = {
-      Text(stringResource(R.string.library_search_hint), style = MaterialTheme.typography.bodyMedium)
-    },
-    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
-    contentPadding = PaddingValues(start = 4.dp, end = 16.dp),
-    container = {
-      OutlinedTextFieldDefaults.Container(
-        enabled = true,
-        isError = false,
-        interactionSource = interaction,
-        shape = shape,
-      )
-    },
-  )
-}
 
 /** The library refreshing: the folder listed, then the discs not read before. */
 @Composable

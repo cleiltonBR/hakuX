@@ -37,6 +37,23 @@ class AppPrefs(context: Context) {
       gamesFolders = listOfNotNull(value) + gamesFolders.drop(1)
     }
 
+  /** Game keys (GameOverrides.gameKey) the user marked as favorites. */
+  var favoriteGameKeys: Set<String>
+    get() = sp.getString(KEY_FAVORITE_GAMES, null)
+      ?.lines()?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+    set(value) = sp.edit { putString(KEY_FAVORITE_GAMES, value.joinToString("\n")) }
+
+  /** Game keys most recently launched, newest first (max 20). */
+  var recentGameKeys: List<String>
+    get() = sp.getString(KEY_RECENT_GAMES, null)
+      ?.lines()?.filter { it.isNotBlank() } ?: emptyList()
+    set(value) = sp.edit { putString(KEY_RECENT_GAMES, value.distinct().take(20).joinToString("\n")) }
+
+  /** Prepend a game key to the recently played list. */
+  fun recordRecentGame(key: String) {
+    recentGameKeys = listOf(key) + recentGameKeys.filter { it != key }
+  }
+
   /** SAF destination for per-game texture dumps. */
   var textureDumpFolderUri: Uri?
     get() = sp.getString(KEY_TEXTURE_DUMP_FOLDER, null)?.let(Uri::parse)
@@ -374,6 +391,8 @@ class AppPrefs(context: Context) {
     private const val KEY_AUTOMATIC_3D_COVERS = "automatic_3d_covers"
     private const val KEY_CUSTOM_3D_COVER_SOURCE = "custom_3d_cover_source"
     private const val KEY_LIBRARY_VIEW_MODE = "library_view_mode"
+    private const val KEY_FAVORITE_GAMES = "favorite_games"
+    private const val KEY_RECENT_GAMES = "recent_games"
     private const val KEY_LIBRARY_COVER_SCALE = "library_cover_scale"
     private const val KEY_RENDER_SCALE_HALF = "render_scale_half"
     private const val KEY_LSFG_DLL_PATH = "lsfg_dll_path"

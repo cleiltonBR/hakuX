@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,6 +30,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rfandango.haku_x.BuildConfig
@@ -36,9 +39,11 @@ import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.GameOverrides
 import com.rfandango.haku_x.data.GameSetting
 import com.rfandango.haku_x.ui.common.ChoiceDialog
+import com.rfandango.haku_x.ui.common.HakuXGreen
 import com.rfandango.haku_x.ui.common.Hint
 import com.rfandango.haku_x.ui.common.Section
 import com.rfandango.haku_x.ui.common.SubScreen
+import com.rfandango.haku_x.ui.common.SwitchItem
 
 /** A setting a game can override: its values (as stored) and how they read. */
 private class Overridable(
@@ -56,10 +61,6 @@ private fun onOff(value: String) =
   stringResource(if (value == "true") R.string.game_settings_on else R.string.game_settings_off)
 
 private val SECTIONS: List<Pair<Int, List<Overridable>>> = listOf(
-  R.string.settings_section_display to listOf(
-    Overridable(GameSetting.UNCAPPED, R.string.settings_uncap, ON_OFF, { it.uncapped.toString() }, { onOff(it) }),
-    Overridable(GameSetting.ASPECT, R.string.settings_aspect, ASPECTS, { it.aspectRatio }, { stringResource(aspectLabel(it)) }),
-  ),
   R.string.settings_section_graphics to listOf(
     Overridable(GameSetting.TEXTURE_DUMP, R.string.settings_texture_dump, ON_OFF, { it.textureDumpEnabled.toString() }, { onOff(it) }),
     Overridable(GameSetting.CUSTOM_TEXTURES_ENABLED, R.string.settings_custom_textures, ON_OFF, { it.customTexturesEnabled.toString() }, { onOff(it) }),
@@ -72,6 +73,10 @@ private val SECTIONS: List<Pair<Int, List<Overridable>>> = listOf(
     Overridable(GameSetting.NIS_SHARPNESS, R.string.settings_nis_sharpness, (0..10).map { (it / 10.0f).toString() }, { it.nisSharpness.toString() }, { stringResource(R.string.settings_nis_sharpness_value, (it.toFloat() * 100).toInt()) }),
     Overridable(GameSetting.ASYNC_SHADERS, R.string.settings_async_shaders, ON_OFF, { it.asyncShaders.toString() }, { onOff(it) }),
     Overridable(GameSetting.PREBUILD_SHADERS, R.string.settings_prebuild_shaders, ON_OFF, { it.prebuildShaders.toString() }, { onOff(it) }),
+  ),
+  R.string.settings_section_display to listOf(
+    Overridable(GameSetting.UNCAPPED, R.string.settings_uncap, ON_OFF, { it.uncapped.toString() }, { onOff(it) }),
+    Overridable(GameSetting.ASPECT, R.string.settings_aspect, ASPECTS, { it.aspectRatio }, { stringResource(aspectLabel(it)) }),
   ),
   R.string.settings_section_console to listOfNotNull(
     Overridable(GameSetting.LANGUAGE, R.string.settings_language, LANGUAGES, { it.language }, { languageLabel(it) }),
@@ -92,13 +97,16 @@ private val SECTIONS: List<Pair<Int, List<Overridable>>> = listOf(
 
 /** One game's settings: each follows the app's until the game overrides it. */
 @Composable
-fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit) {
+fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit, onPlay: (() -> Unit)? = null) {
   val context = LocalContext.current
   val prefs = remember { AppPrefs(context) }
   val overrides = remember(gameKey) { GameOverrides(context, gameKey) }
   val values = remember(gameKey) {
     mutableStateMapOf<GameSetting, String?>().apply { GameSetting.entries.forEach { put(it, overrides[it]) } }
   }
+  // Master switch: on means every setting follows the app's (no overrides);
+  // off means this game's own values. Turning it on clears the overrides.
+  var useGlobal by remember(gameKey) { mutableStateOf(values.values.all { it == null }) }
   var editing by remember { mutableStateOf<Overridable?>(null) }
   val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     if (uri != null) {
@@ -129,6 +137,7 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit) {
         onClick = {
           overrides.clear()
           GameSetting.entries.forEach { values[it] = null }
+          useGlobal = true
         },
         enabled = values.values.any { it != null },
       ) { Text(stringResource(R.string.game_settings_reset)) }
@@ -145,13 +154,34 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit) {
         Text("PER-GAME PROFILE  /  HAKUX", style = MaterialTheme.typography.labelSmall, color = Color(0xFF8BD889), letterSpacing = 1.1.sp)
         Text(title, style = MaterialTheme.typography.headlineSmall, color = Color.White, modifier = Modifier.padding(top = 10.dp), maxLines = 2)
         Text("Configurações individuais deste jogo", style = MaterialTheme.typography.bodySmall, color = Color(0xFFBEC8BE), modifier = Modifier.padding(top = 6.dp))
+        if (onPlay != null) {
+          Button(
+            onClick = onPlay,
+            colors = ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.padding(top = 12.dp),
+          ) { Text("Jogar", fontWeight = FontWeight.Bold) }
+        }
       }
+
+      SwitchItem(
+        title = "Usar configurações globais",
+        summary = if (useGlobal) "Este jogo segue as configurações do app" else "Desligue para personalizar só este jogo",
+        checked = useGlobal,
+        onChange = { on ->
+          if (on) {
+            overrides.clear()
+            GameSetting.entries.forEach { values[it] = null }
+          }
+          useGlobal = on
+        },
+      )
 
       Section("CAPA 3D DO JOGO")
       ListItem(
         headlineContent = { Text("Capa 3D personalizada") },
         supportingContent = { Text(if (values[GameSetting.CUSTOM_3D_COVER] != null) "Imagem escolhida do armazenamento do celular" else "Usar a capa automática ou escolher uma imagem do celular") },
-        modifier = Modifier.clickable { coverPicker.launch(arrayOf("image/*")) },
+        modifier = Modifier.clickable(enabled = !useGlobal) { coverPicker.launch(arrayOf("image/*")) },
       )
       if (values[GameSetting.CUSTOM_3D_COVER] != null) {
         TextButton(onClick = {
@@ -172,7 +202,7 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit) {
             },
           )
         },
-        modifier = Modifier.clickable { customTexturesFolderPicker.launch(null) },
+        modifier = Modifier.clickable(enabled = !useGlobal) { customTexturesFolderPicker.launch(null) },
       )
       if (values[GameSetting.CUSTOM_TEXTURES_FOLDER] != null) {
         TextButton(
@@ -199,22 +229,33 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit) {
                 Text(stringResource(R.string.game_settings_global, item.label(item.global(prefs))))
               }
             },
-            modifier = Modifier.clickable { editing = item },
+            modifier = Modifier.clickable(enabled = !useGlobal) { editing = item },
           )
+        }
+      }
+      if (onPlay != null) {
+        Button(
+          onClick = onPlay,
+          colors = ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+        ) {
+          Text("Salvar e jogar", fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 4.dp))
         }
       }
     }
   }
 
   editing?.let { item ->
-    val useGlobal = stringResource(R.string.game_settings_use_global, item.label(item.global(prefs)))
+    val useGlobalLabel = stringResource(R.string.game_settings_use_global, item.label(item.global(prefs)))
     ChoiceDialog(
       title = stringResource(item.title),
-      options = listOf<String?>(null).map { it to useGlobal } + item.values.map { it to item.label(it) },
+      options = listOf<String?>(null).map { it to useGlobalLabel } + item.values.map { it to item.label(it) },
       current = values[item.setting],
       onPick = { v ->
         overrides[item.setting] = v
         values[item.setting] = v
+        useGlobal = values.values.all { it == null }
         editing = null
       },
       onDismiss = { editing = null },

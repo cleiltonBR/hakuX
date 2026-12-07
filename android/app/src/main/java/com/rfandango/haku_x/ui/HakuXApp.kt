@@ -2,19 +2,36 @@ package com.rfandango.haku_x.ui
 
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import android.content.res.Configuration
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.Composable
@@ -23,14 +40,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavType
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.rfandango.haku_x.BuildConfig
 import com.rfandango.haku_x.GpuDriverHelper
 import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.AppPrefs
@@ -38,6 +65,12 @@ import com.rfandango.haku_x.data.Game
 import com.rfandango.haku_x.data.GameOverrides
 import com.rfandango.haku_x.data.SaveStateStore
 import com.rfandango.haku_x.data.Updates
+import com.rfandango.haku_x.ui.common.BluishNavBackground
+import com.rfandango.haku_x.ui.common.BluishNavBorder
+import com.rfandango.haku_x.ui.common.BluishNavGlow
+import com.rfandango.haku_x.ui.common.BluishNavSelectedBackground
+import com.rfandango.haku_x.ui.common.HakuXGreen
+import com.rfandango.haku_x.ui.common.XboxSphere
 import com.rfandango.haku_x.ui.controllers.ControllerMappingScreen
 import com.rfandango.haku_x.ui.controllers.ControllersScreen
 import com.rfandango.haku_x.ui.common.ConfirmDialog
@@ -46,6 +79,7 @@ import com.rfandango.haku_x.ui.driver.GpuDriverScreen
 import com.rfandango.haku_x.ui.hdd.HddScreen
 import com.rfandango.haku_x.ui.files.FileManagerScreen
 import com.rfandango.haku_x.ui.insignia.InsigniaWizard
+import com.rfandango.haku_x.ui.library.LibraryFilter
 import com.rfandango.haku_x.ui.library.LibraryScreen
 import com.rfandango.haku_x.ui.store.DownloadsScreen
 import com.rfandango.haku_x.ui.store.StoreScreen
@@ -90,6 +124,12 @@ private object Routes {
 /**
  * The app's screens: the first start after the update from the xemu-based release (its data brought
  * over), first-run setup, the game library, the settings, a game's settings.
+ *
+ * Navigation follows the approved redesign: a bluish sidebar in landscape
+ * (Início, Meus Jogos, Explorador, Favoritos, Histórico, Loja, Downloads,
+ * Configurações, Sobre) and a bluish bottom bar in portrait (Início, Meus
+ * Jogos, Loja, Ajustes). The home shows only the library: no tech settings
+ * there; those live in Configurações / per-game options.
  */
 @Composable
 fun HakuXApp(
@@ -125,27 +165,52 @@ fun HakuXApp(
   }
   val backStack by nav.currentBackStackEntryAsState()
   val currentRoute = backStack?.destination?.route
-  val showMainTabs = currentRoute in setOf(Routes.LIBRARY, Routes.STORE, Routes.DOWNLOADS)
+  // Which library view the sidebar / bottom bar asked for, and which tab is
+  // selected (Início and Meus Jogos both show the library, so the route
+  // alone cannot tell them apart).
+  var libraryFilter by remember { mutableStateOf(LibraryFilter.ALL) }
+  var mainTab by remember { mutableStateOf("inicio") }
+  var aboutDialog by remember { mutableStateOf(false) }
+  // The game whose settings are open, so "Salvar e jogar" can launch it.
+  var pendingGame by remember { mutableStateOf<Game?>(null) }
+  val showMainTabs = currentRoute in setOf(Routes.LIBRARY, Routes.STORE, Routes.DOWNLOADS, Routes.SETTINGS)
+
+  fun goLibrary(filter: LibraryFilter, tab: String) {
+    libraryFilter = filter
+    mainTab = tab
+    nav.navigate(Routes.LIBRARY) { launchSingleTop = true; restoreState = true }
+  }
+
+  fun go(route: String, tab: String) {
+    mainTab = tab
+    nav.navigate(route) { launchSingleTop = true; restoreState = true }
+  }
+
   Scaffold(
     bottomBar = {
       if (showMainTabs && !landscape) {
-        NavigationBar {
-          NavigationBarItem(selected = currentRoute == Routes.LIBRARY, onClick = { nav.navigate(Routes.LIBRARY) { launchSingleTop = true; restoreState = true } }, icon = { Icon(Icons.Filled.Home, contentDescription = null) }, label = { Text("Biblioteca") })
-          NavigationBarItem(selected = currentRoute == Routes.STORE, onClick = { nav.navigate(Routes.STORE) { launchSingleTop = true; restoreState = true } }, icon = { Icon(Icons.Filled.Search, contentDescription = null) }, label = { Text("Loja") })
-          NavigationBarItem(selected = currentRoute == Routes.DOWNLOADS, onClick = { nav.navigate(Routes.DOWNLOADS) { launchSingleTop = true; restoreState = true } }, icon = { Icon(Icons.Filled.Refresh, contentDescription = null) }, label = { Text("Downloads") })
-        }
+        BluishBottomBar(
+          items = listOf(
+            BottomNavItem("Início", Icons.Filled.Home, mainTab == "inicio" && currentRoute == Routes.LIBRARY) { goLibrary(LibraryFilter.ALL, "inicio") },
+            BottomNavItem("Meus Jogos", Icons.Filled.SportsEsports, mainTab == "meus_jogos" && currentRoute == Routes.LIBRARY) { goLibrary(LibraryFilter.ALL, "meus_jogos") },
+            BottomNavItem("Loja", Icons.Filled.Search, currentRoute == Routes.STORE) { go(Routes.STORE, "loja") },
+            BottomNavItem("Ajustes", Icons.Filled.Settings, currentRoute == Routes.SETTINGS) { go(Routes.SETTINGS, "ajustes") },
+          ),
+        )
       }
     },
   ) { contentPadding ->
-  androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.fillMaxSize()) {
+  Row(Modifier.fillMaxSize()) {
     if (showMainTabs && landscape) {
-      NavigationRail {
-        NavigationRailItem(selected = currentRoute == Routes.LIBRARY, onClick = { nav.navigate(Routes.LIBRARY) { launchSingleTop = true; restoreState = true } }, icon = { Icon(Icons.Filled.Home, contentDescription = "Biblioteca") }, label = { Text("Biblioteca") })
-        NavigationRailItem(selected = currentRoute == Routes.STORE, onClick = { nav.navigate(Routes.STORE) { launchSingleTop = true; restoreState = true } }, icon = { Icon(Icons.Filled.Search, contentDescription = "Loja") }, label = { Text("Loja") })
-        NavigationRailItem(selected = currentRoute == Routes.DOWNLOADS, onClick = { nav.navigate(Routes.DOWNLOADS) { launchSingleTop = true; restoreState = true } }, icon = { Icon(Icons.Filled.Refresh, contentDescription = "Downloads") }, label = { Text("Downloads") })
-      }
+      BluishSidebar(
+        selectedTab = mainTab,
+        currentRoute = currentRoute,
+        onLibrary = { filter, tab -> goLibrary(filter, tab) },
+        onRoute = { route, tab -> go(route, tab) },
+        onAbout = { aboutDialog = true },
+      )
     }
-    NavHost(nav, startDestination = start, modifier = androidx.compose.ui.Modifier.weight(1f).padding(contentPadding)) {
+    NavHost(nav, startDestination = start, modifier = Modifier.weight(1f).padding(contentPadding)) {
     composable(Routes.MIGRATE) {
       MigrateScreen(onDone = {
         nav.navigate(if (needsSetup) Routes.SETUP else Routes.LIBRARY) { popUpTo(Routes.MIGRATE) { inclusive = true } }
@@ -180,11 +245,13 @@ fun HakuXApp(
         )
       }
       LibraryScreen(
+        filter = libraryFilter,
         onLaunch = onLaunchGame,
+        onOpenSettings = { nav.navigate(Routes.SETTINGS) },
         onLoadState = onLaunchState,
         onDashboard = onLaunchDashboard,
-        onOpenSettings = { nav.navigate(Routes.SETTINGS) },
         onGameSettings = { game, disc ->
+          pendingGame = game
           val key = GameOverrides.gameKey(disc?.titleId ?: 0L, disc?.version ?: 0L, game.relativePath)
           nav.navigate(Routes.game(key, game.title))
         },
@@ -260,9 +327,143 @@ fun HakuXApp(
         gameKey = entry.arguments?.getString("key").orEmpty(),
         title = entry.arguments?.getString("title").orEmpty(),
         onBack = { nav.popBackStack() },
+        onPlay = { pendingGame?.let(onLaunchGame) },
       )
     }
   }
   }
+  }
+  if (aboutDialog) {
+    AlertDialog(
+      onDismissRequest = { aboutDialog = false },
+      title = { Text("Sobre o HakuX") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            XboxSphere(size = 40.dp)
+            Spacer(Modifier.width(12.dp))
+            Column {
+              Text("HakuX FSR", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+              Text("Xbox Classic Emulator", style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA5B1))
+            }
+          }
+          Text("Build 420 SGSR2 · versão ${BuildConfig.VERSION_NAME}")
+          Text("Reviva os clássicos. Com qualidade ainda maior.", color = HakuXGreen, fontWeight = FontWeight.Medium)
+        }
+      },
+      confirmButton = { TextButton(onClick = { aboutDialog = false }) { Text("OK") } },
+    )
+  }
 }
+
+/** One item of the bluish bottom bar (portrait). */
+private data class BottomNavItem(
+  val label: String,
+  val icon: ImageVector,
+  val selected: Boolean,
+  val onClick: () -> Unit,
+)
+
+/** One item of the bluish sidebar (landscape). */
+private data class SidebarItem(
+  val label: String,
+  val icon: ImageVector,
+  val selected: Boolean,
+  val onClick: () -> Unit,
+)
+
+/**
+ * Portrait bottom navigation: dark blue translucent, with a blue glow on
+ * its top edge. Início, Meus Jogos, Loja, Ajustes — no settings gear on
+ * the home header; configuration lives here.
+ */
+@Composable
+private fun BluishBottomBar(items: List<BottomNavItem>) {
+  Column(Modifier.fillMaxWidth().background(BluishNavBackground)) {
+    Box(
+      Modifier.fillMaxWidth().height(2.dp).background(
+        Brush.horizontalGradient(
+          listOf(Color.Transparent, BluishNavGlow, BluishNavGlow, Color.Transparent),
+        ),
+      ),
+    )
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+      for (item in items) {
+        val color = if (item.selected) HakuXGreen else Color(0xFF9AA5B1)
+        Column(
+          Modifier.weight(1f).clickable { item.onClick() }.padding(vertical = 4.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          Icon(item.icon, contentDescription = item.label, tint = color)
+          Text(item.label, fontSize = 11.sp, color = color, fontWeight = if (item.selected) FontWeight.Bold else FontWeight.Normal)
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Landscape sidebar: dark blue translucent, with a blue glow on its right
+ * edge. The logo and the version sit at the top and bottom; the items in
+ * between.
+ */
+@Composable
+private fun BluishSidebar(
+  selectedTab: String,
+  currentRoute: String?,
+  onLibrary: (LibraryFilter, String) -> Unit,
+  onRoute: (String, String) -> Unit,
+  onAbout: () -> Unit,
+) {
+  Column(
+    Modifier.fillMaxHeight().width(208.dp).background(BluishNavBackground)
+      .border(width = 1.dp, color = BluishNavBorder)
+      .padding(vertical = 12.dp),
+  ) {
+    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+      XboxSphere(size = 40.dp)
+      Spacer(Modifier.width(10.dp))
+      Column {
+        Text("HakuX", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Xbox Classic Emulator", fontSize = 10.sp, color = Color(0xFF9AA5B1))
+      }
+    }
+    Spacer(Modifier.height(16.dp))
+    val items = listOf(
+      SidebarItem("Início", Icons.Filled.Home, selectedTab == "inicio" && currentRoute == Routes.LIBRARY) { onLibrary(LibraryFilter.ALL, "inicio") },
+      SidebarItem("Meus Jogos", Icons.Filled.SportsEsports, selectedTab == "meus_jogos" && currentRoute == Routes.LIBRARY) { onLibrary(LibraryFilter.ALL, "meus_jogos") },
+      SidebarItem("Explorador", Icons.Filled.Folder, selectedTab == "explorador" && currentRoute == Routes.FILE_MANAGER) { onRoute(Routes.FILE_MANAGER, "explorador") },
+      SidebarItem("Favoritos", Icons.Filled.Star, selectedTab == "favoritos" && currentRoute == Routes.LIBRARY) { onLibrary(LibraryFilter.FAVORITES, "favoritos") },
+      SidebarItem("Histórico", Icons.Filled.History, selectedTab == "historico" && currentRoute == Routes.LIBRARY) { onLibrary(LibraryFilter.HISTORY, "historico") },
+      SidebarItem("Loja", Icons.Filled.Search, currentRoute == Routes.STORE) { onRoute(Routes.STORE, "loja") },
+      SidebarItem("Downloads", Icons.Filled.Refresh, currentRoute == Routes.DOWNLOADS) { onRoute(Routes.DOWNLOADS, "downloads") },
+      SidebarItem("Configurações", Icons.Filled.Settings, currentRoute == Routes.SETTINGS) { onRoute(Routes.SETTINGS, "configuracoes") },
+      SidebarItem("Sobre", Icons.Filled.Info, false, onAbout),
+    )
+    for (item in items) {
+      val color = if (item.selected) HakuXGreen else Color(0xFFC7D0DB)
+      Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
+          .background(
+            if (item.selected) BluishNavSelectedBackground else Color.Transparent,
+            MaterialTheme.shapes.small,
+          )
+          .clickable { item.onClick() }
+          .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Icon(item.icon, contentDescription = item.label, tint = color)
+        Spacer(Modifier.width(12.dp))
+        Text(item.label, color = color, fontWeight = if (item.selected) FontWeight.Bold else FontWeight.Normal)
+      }
+    }
+    Spacer(Modifier.weight(1f))
+    Text(
+      "HakuX FSR · Build 420 SGSR2",
+      fontSize = 10.sp,
+      color = Color(0xFF7C8AA0),
+      textAlign = TextAlign.Center,
+      modifier = Modifier.fillMaxWidth(),
+    )
+  }
 }
