@@ -69,11 +69,17 @@ void nc_present_set_cas(bool on)
     g_cas = on;
 }
 
-void nc_present_set_cas_sharpness(float sharpness)
+/* The UI's CAS intensity (0.0-2.0, higher = sharper; the slider's stored
+ * value, default 1.8). The RCAS shader takes stops: exp2f(-sharpness), so
+ * the stored intensity is inverted here, once, at the only entry point
+ * (JNI live updates and the cas_sharpness= launch argument both come
+ * through this setter). Internal sharpness 0.2 keeps the previous
+ * default's 87% strength. */
+void nc_present_set_cas_sharpness(float intensity)
 {
-    if (sharpness < 0.0f) sharpness = 0.0f;
-    if (sharpness > 2.0f) sharpness = 2.0f;
-    g_cas_sharpness = sharpness;
+    if (intensity < 0.0f) intensity = 0.0f;
+    if (intensity > 2.0f) intensity = 2.0f;
+    g_cas_sharpness = 2.0f - intensity;
 }
 
 void nc_present_set_nis(bool on, float sharpness)

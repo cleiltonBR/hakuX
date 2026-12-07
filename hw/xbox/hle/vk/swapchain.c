@@ -3820,14 +3820,17 @@ static void rendering(VkCommandBuffer cb, VkImageView v, uint32_t w, uint32_t h,
 
 /* How the frame meets the window, logged when that changes. */
 static void log_path(unsigned p, bool fxaa, bool nis, int upscale, bool use_fsr,
-                      bool fsr_easu, bool fsr_rcas, uint32_t vw, uint32_t vh)
+                      bool fsr_easu, bool fsr_rcas, uint32_t vw, uint32_t vh,
+                      unsigned pre_rcas)
 {
     static unsigned s_p = ~0u;
     static bool s_fxaa, s_nis, s_use_fsr, s_fsr_easu, s_fsr_rcas;
     static int s_upscale = -1;
     static uint32_t s_w, s_h, s_vw, s_vh;
+    static unsigned s_pre_rcas = ~0u;
     if (p == s_p && fxaa == s_fxaa && nis == s_nis && upscale == s_upscale &&
         use_fsr == s_use_fsr && fsr_easu == s_fsr_easu && fsr_rcas == s_fsr_rcas &&
+        pre_rcas == s_pre_rcas &&
         g_ps.f.w == s_w && g_ps.f.h == s_h && vw == s_vw && vh == s_vh) {
         return;
     }
@@ -3838,6 +3841,7 @@ static void log_path(unsigned p, bool fxaa, bool nis, int upscale, bool use_fsr,
     s_use_fsr = use_fsr;
     s_fsr_easu = fsr_easu;
     s_fsr_rcas = fsr_rcas;
+    s_pre_rcas = pre_rcas;
     s_w = g_ps.f.w;
     s_h = g_ps.f.h;
     s_vw = vw;
@@ -3850,9 +3854,12 @@ static void log_path(unsigned p, bool fxaa, bool nis, int upscale, bool use_fsr,
         : fsr_rcas ? "FSR 1.0 (RCAS only)"
         : use_fsr ? "FSR 1.0 selected (no EASU upscale needed)"
         : upscale == HLE_UPSCALE_FSR && !g_ps.pipe[P_EASU] ? "FSR unavailable (EASU pipeline missing)"
+        : upscale == HLE_UPSCALE_FSR && pre_rcas == P_AREA ? "averaged down + RCAS (FSR bypassed)"
+        : pre_rcas == P_AREA ? "averaged down + RCAS"
+        : pre_rcas == P_SGSR ? "scaled up by SGSR + RCAS"
         : upscale == HLE_UPSCALE_FSR && p == P_AREA ? "averaged down (FSR bypassed)"
         : p == P_AREA ? "averaged down"
-        : p == P_RCAS ? "FSR 1.0 (RCAS)"
+        : p == P_RCAS ? "sharpened by RCAS"
         : p == P_SGSR ? "scaled up by SGSR"
         : "bilinear";
     hle_log("hakuX-hle-back", "present: %ux%u%s into %ux%u: %s", s_w, s_h,
@@ -4065,23 +4072,34 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
         }
     }
 #endif
-    VkImage dst = g_ps.img[g_ps.idx];
-    barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    rendering(cb, g_ps.view[g_ps.idx], iw, ih, true);
+    /* The final filter is chosen before the window's rendering opens:
+     * when CAS is on and the scale filter is AREA (averaged down) or SGSR,
+     * the scale pass renders into the FSR intermediate at window size and
+     * RCAS follows from it into the window. A single pass can only draw
+     * one filter, so without the intermediate the sharpening was silently
+     * dropped on exactly those paths (SGSR1, or a 2.5x render scaled down).
+     * The intermediate is window-sized, so the RCAS shader's level-0
+     * texel fetches stay 1:1 with the window's pixels. */
+    unsigned p = P_BILINEAR;
+    float pc[12] = { -sx, -sy, sx, sy, 0.0f, 0.0f, 0.0f, 0.0f, g_ps.rot[0], g_ps.rot[1], g_ps.rot[2], g_ps.rot[3] };
+    float vw = 0.0f, vh = 0.0f;
+    bool rcas_second_pass = false;      /* scale into fs_img, then RCAS */
+    unsigned pre_rcas = P_COUNT;        /* the scale filter RCAS follows */
     if (g_ps.have) {
         /* the frame's pixels per window pixel: over 1 (either axis) averaged
          * down, under 1 scaled up as chosen */
-        const float vw = sx * (float)ww, vh = sy * (float)wh;
+        vw = sx * (float)ww;
+        vh = sy * (float)wh;
         const float rx = (float)g_ps.f.w / vw, ry = (float)g_ps.f.h / vh;
-        unsigned p = P_BILINEAR;
-        float pc[12] = { -sx, -sy, sx, sy, 0.0f, 0.0f, 0.0f, 0.0f, g_ps.rot[0], g_ps.rot[1], g_ps.rot[2], g_ps.rot[3] };
         if ((!nis_done || nis_sharpen_only) &&
             (rx > 1.01f || ry > 1.01f) && average && g_ps.pipe[P_AREA]) {
             p = P_AREA;
             pc[4] = rx;
             pc[5] = ry;
+            if (cas && g_ps.pipe[P_RCAS] && fsr_target(iw, ih)) {
+                rcas_second_pass = true;
+                pre_rcas = P_AREA;
+            }
         } else if (nis_done && cas && g_ps.pipe[P_RCAS]) {
             /* NIS has already upscaled/sharpened the source. Apply the user's
              * independent CAS/RCAS sharpening as the final pass, without
@@ -4121,16 +4139,72 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
             pc[5] = 1.0f / (float)g_ps.f.h;
             pc[6] = (float)g_ps.f.w;
             pc[7] = (float)g_ps.f.h;
+            if (cas && g_ps.pipe[P_RCAS] && fsr_target(iw, ih)) {
+                rcas_second_pass = true;
+                pre_rcas = P_SGSR;
+            }
+        } else if (!nis_done && cas && g_ps.pipe[P_RCAS]) {
+            /* 1:1 with SGSR/FSR selected but no scale needed: RCAS directly
+             * on the frame, instead of a neutral bilinear copy. */
+            p = P_RCAS;
+            pc[4] = exp2f(-cas_sharpness);
         }
+        /* Never silently drop the sharpening the user asked for: log when
+         * CAS is on and no RCAS pass will run (once per reason, until it
+         * applies again). */
+        {
+            const bool rcas_applied = p == P_RCAS || rcas_second_pass;
+            static bool s_rcas_skip_logged;
+            static int s_rcas_skip_reason;
+            const int reason = rcas_applied ? 0 : !g_ps.pipe[P_RCAS] ? 1 : 2;
+            if (cas && reason && (reason != s_rcas_skip_reason || !s_rcas_skip_logged)) {
+                hle_log("hakuX-hle-back", "CAS on but RCAS not applied: %s",
+                        reason == 1 ? "RCAS pipeline unavailable"
+                                    : "sharpening intermediate unavailable");
+                s_rcas_skip_logged = true;
+                s_rcas_skip_reason = reason;
+            } else if (!reason) {
+                s_rcas_skip_logged = false;
+                s_rcas_skip_reason = 0;
+            }
+        }
+    }
+    if (rcas_second_pass) {
+        /* Scale into the intermediate (descriptor set 3: 0 is the window,
+         * 1 FXAA, 2 EASU, 5+ the LSFG generated frames), then sharpen from
+         * it. The intermediate now holds this frame's scaled image, not an
+         * FSR EASU output: never let a later frame reuse it as one. */
+        barrier(cb, g_ps.fs_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        rendering(cb, g_ps.fs_view, iw, ih, true);
+        quad(cb, f, 3, g_ps.pipe[p], src, pc, iw, ih);
+        T.vkCmdEndRendering(cb);
+        barrier(cb, g_ps.fs_img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        g_ps.fs_serial = ~(uint64_t)0;
+        src = g_ps.fs_view;
+        p = P_RCAS;
+        pc[4] = exp2f(-cas_sharpness);
+    }
+    VkImage dst = g_ps.img[g_ps.idx];
+    barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    rendering(cb, g_ps.view[g_ps.idx], iw, ih, true);
+    if (g_ps.have) {
         quad(cb, f, 0, g_ps.pipe[p], src, pc, iw, ih);
         const bool final_rcas = cas && g_ps.pipe[P_RCAS] && p == P_RCAS;
         const bool fsr_rcas = use_fsr && final_rcas;
         nis_status(8, nis_done ? (nis_sharpen_only ? 4 : 3) :
                    fsr_easu ? (fsr_rcas ? 6 : 5) : fsr_rcas ? 7 : use_fsr ? 8 :
-                   p == P_AREA ? 1 : p == P_SGSR ? 2 : 0);
+                   p == P_AREA || pre_rcas == P_AREA ? 1 :
+                   p == P_SGSR || pre_rcas == P_SGSR ? 2 : 0);
         nis_status(11, final_rcas ? 1 : 0);
         log_path(p, fxaa_done, nis_done, upscale, use_fsr, fsr_easu, final_rcas,
-                 (uint32_t)(vw + 0.5f), (uint32_t)(vh + 0.5f));
+                 (uint32_t)(vw + 0.5f), (uint32_t)(vh + 0.5f), pre_rcas);
     }
     T.vkCmdEndRendering(cb);
     barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,

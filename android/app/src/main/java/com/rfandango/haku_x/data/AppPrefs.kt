@@ -192,9 +192,11 @@ class AppPrefs(context: Context) {
     get() = sp.getBoolean(NativeCoreActivity.PREF_CAS, true)
     set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_CAS, value) }
 
-  /** RCAS strength in stops, 0.0-2.0 (read at game start). */
+  /** RCAS intensity, 0.0-2.0, higher = sharper (read at game start; the
+   * native side inverts it to the shader's stops). Default 1.8 keeps the
+   * previous default's strength. */
   var casSharpness: Float
-    get() = sp.getFloat(NativeCoreActivity.PREF_CAS_SHARPNESS, 0.2f)
+    get() = sp.getFloat(NativeCoreActivity.PREF_CAS_SHARPNESS, 1.8f)
     set(value) = sp.edit { putFloat(NativeCoreActivity.PREF_CAS_SHARPNESS, value.coerceIn(0.0f, 2.0f)) }
 
   /** NVIDIA Image Scaling: independent compute upscaler (applied at next game start). */

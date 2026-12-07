@@ -166,7 +166,9 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
             n[11] == 1 -> "ON / RCAS aplicado"
             else -> "ON / RCAS não aplicado"
           }
-          val sharpness = "%.2f".format(java.util.Locale.US, n[10] / 100.0)
+          /* n[10] is the native RCAS sharpness in stops x100; the slider
+           * stores intensity (higher = sharper), so show that instead. */
+          val sharpness = "%.2f".format(java.util.Locale.US, 2.0 - n[10] / 100.0)
           val status = mutableListOf<String>()
           if (fsrOn) status += if (path.startsWith("FSR")) "FILTRO: $path • ${n[12]}x${n[13]}" else "FILTRO: $path"
           if (nisOn) status += if (n[1] == 1) "NIS: $nisState • ${n[4]}x${n[5]} → ${n[6]}x${n[7]}" else "NIS: OFF"
@@ -2484,7 +2486,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       prefs.nis = false
       prefs.nisSharpness = 0.5f
       prefs.cas = true
-      prefs.casSharpness = 0.2f
+      prefs.casSharpness = 1.8f
       prefs.anisotropyEnabled = true
       prefs.anisotropyLevel = 16
       refreshGraphics()

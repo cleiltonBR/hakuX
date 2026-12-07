@@ -470,7 +470,7 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t key_w, uint32_t k
                            uint32_t w, uint32_t h, uint32_t depth, uint32_t levels,
                            uint32_t faces, uint8_t *dst, uint32_t total)
 {
-    if (!w || !h || depth != 1 || faces != 1) return false; /* PNG replaces the base level; mipmaps are discarded. */
+    if (!w || !h || depth != 1 || faces != 1) return false; /* PNG replaces the base level; the caller builds the mip chain from it. */
 
     char path[PATH_MAX];
     if (!tex_custom_png_path(path, sizeof(path), id, fmt, key_w, key_h, NULL, NULL, NULL, NULL)) return false;
@@ -675,6 +675,55 @@ static bool tex_custom_png_content_ok(uint32_t key_id, uint32_t key_w, uint32_t 
     return hash == entry->hash && crc == entry->crc;
 }
 
+/* Full mip-chain depth for a w x h base level: floor(log2(max(w, h))) + 1,
+ * capped at the back end's per-texture copy limit (draw.c's region array
+ * holds 16 levels a face). */
+static uint32_t tex_mip_levels(uint32_t w, uint32_t h)
+{
+    uint32_t m = MAX(w, h), levels = 1;
+    while (m > 1) {
+        m >>= 1;
+        levels++;
+    }
+    return MIN(levels, 16u);
+}
+
+/* Build a custom PNG's mip chain from its decoded A8R8G8B8 base level
+ * (bytes B, G, R, A) with a 2x2 box filter, into the arena directly behind
+ * the base level. A replacement without mipmaps left distant surfaces
+ * sampling the base level only: minification aliasing (the grain/shimmer
+ * at a distance), which anisotropy cannot fix without levels to work on.
+ * The sampler already asks for mipmaps whenever the game requests a mip
+ * filter; with the chain present it finally has levels to sample. */
+static void tex_custom_png_mip_chain(uint8_t *base, uint32_t w, uint32_t h, uint32_t levels)
+{
+    uint8_t *prev = base;
+    uint32_t pw = w, ph = h;
+    size_t off = (size_t)w * h * 4;
+    for (uint32_t l = 1; l < levels; l++) {
+        uint32_t cw = MAX(pw >> 1, 1u), ch = MAX(ph >> 1, 1u);
+        uint8_t *cur = base + off;
+        for (uint32_t y = 0; y < ch; y++) {
+            const uint32_t sy0 = MIN(2 * y, ph - 1), sy1 = MIN(2 * y + 1, ph - 1);
+            for (uint32_t x = 0; x < cw; x++) {
+                const uint32_t sx0 = MIN(2 * x, pw - 1), sx1 = MIN(2 * x + 1, pw - 1);
+                uint8_t *d = cur + ((size_t)y * cw + x) * 4;
+                for (unsigned c = 0; c < 4; c++) {
+                    const unsigned s = prev[((size_t)sy0 * pw + sx0) * 4 + c] +
+                                       prev[((size_t)sy0 * pw + sx1) * 4 + c] +
+                                       prev[((size_t)sy1 * pw + sx0) * 4 + c] +
+                                       prev[((size_t)sy1 * pw + sx1) * 4 + c];
+                    d[c] = (uint8_t)((s + 2) / 4);
+                }
+            }
+        }
+        prev = cur;
+        off += (size_t)cw * ch * 4;
+        pw = cw;
+        ph = ch;
+    }
+}
+
 /* The texels of texture d (header words h5; P8: palette pal, npal entries)
  * unswizzled or converted into the arena as object id's image (HLE_OP_TEX);
  * false if they can't be (format, memory, arena). id is the host object
@@ -861,27 +910,42 @@ static bool tex_define(uint32_t id, uint32_t key, const uint32_t h5[5], const Hl
         tex_custom_png_dimensions(png_res_id, png_res_fmt, d.w, d.h, &png_w, &png_h) &&
         png_w <= UINT32_MAX / 4 / png_h) {
         png_total = png_w * png_h * 4;
+        /* The replacement carries the full mip chain, not just the base
+         * level: the arena holds every level back to back, so the back
+         * end's per-level upload copies them unchanged. */
+        uint32_t png_levels = tex_mip_levels(png_w, png_h);
+        uint64_t png_chain_total = 0;
+        for (uint32_t l = 0; l < png_levels; l++) {
+            uint32_t row;
+            png_chain_total += level_bytes(hle_fmt_info(HLE_XFMT_A8R8G8B8),
+                                           MAX(png_w >> l, 1u), MAX(png_h >> l, 1u), &row);
+        }
+        if (png_chain_total > UINT32_MAX) { /* absurdly large PNG: base level only */
+            png_levels = 1;
+            png_chain_total = png_total;
+        }
         uint8_t *png_dst = NULL;
-        uint32_t png_off = arena_alloc(png_total, 16, &png_dst);
+        uint32_t png_off = arena_alloc((uint32_t)png_chain_total, 16, &png_dst);
         if (png_off == HLE_ARENA_FULL) {
             hle_log("hakuX-hle-front", "CUSTOMTEX reject=arena-allocation id=%08x bytes=%u",
-                    id, png_total);
+                    id, (uint32_t)png_chain_total);
         }
         if (png_off != HLE_ARENA_FULL &&
             tex_custom_png(png_res_id, png_res_fmt, d.w, d.h, png_w, png_h, depth, levels, faces,
                            png_dst, png_total)) {
+            tex_custom_png_mip_chain(png_dst, png_w, png_h, png_levels);
             off = png_off;
             dst = png_dst;
-            total = png_total;
+            total = (uint32_t)png_chain_total;
             upload_w = png_w;
             upload_h = png_h;
-            levels = 1; /* custom PNG contains only the base image */
+            levels = png_levels;
             custom_png_loaded = true;
             oxfmt = HLE_XFMT_A8R8G8B8;
             ofi = hle_fmt_info(oxfmt);
             hle_log("hakuX-hle-front",
-                    "custom PNG texture %08x replaced %ux%u with %ux%u (original dump skipped)",
-                    id, d.w, d.h, upload_w, upload_h);
+                    "custom PNG texture %08x replaced %ux%u with %ux%u (%u mip levels) (original dump skipped)",
+                    id, d.w, d.h, upload_w, upload_h, png_levels);
         }
     }
 

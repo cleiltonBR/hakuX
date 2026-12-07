@@ -30,9 +30,10 @@ void nc_present_set_fxaa(bool on);
  * Snapdragon Game Super Resolution (a larger one is always averaged down). */
 enum { NC_UPSCALE_BILINEAR, NC_UPSCALE_SGSR, NC_UPSCALE_FSR };   /* swapchain.h HLE_UPSCALE_*'s */
 void nc_present_set_upscale(int mode);
-/* RCAS (FSR's Contrast Adaptive Sharpening), only on the FSR path. */
+/* RCAS (FSR's Contrast Adaptive Sharpening), as the final pass after any
+ * scaling filter; intensity 0.0-2.0, higher = sharper. */
 void nc_present_set_cas(bool on);
-void nc_present_set_cas_sharpness(float sharpness);
+void nc_present_set_cas_sharpness(float intensity);
 /* NVIDIA Image Scaling: independent toggle and SDK sharpness, 0-100%. */
 void nc_present_set_nis(bool on, float sharpness);
 /* Lossless Scaling shader resources and generation tuning, loaded once Vulkan is ready. */

@@ -1598,11 +1598,17 @@ static VkSamplerAddressMode addr_mode(uint32_t a)
 static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down)
 {
     uint32_t base = MIN(tss[TSS_MAXMIPLEVEL], 15u);
+    /* The host anisotropy level is part of the key: samplers are immutable,
+     * so a different level must never reuse one built for another. The
+     * level is fixed per session today (launch arguments only), but the key
+     * keeps a future live control correct. */
+    const uint32_t aniso_key = g_hle_aniso_enabled ? (uint32_t)g_hle_aniso_level : 0;
     uint64_t key = (uint64_t)(tss[TSS_ADDRESSU] & 7) | (uint64_t)(tss[TSS_ADDRESSV] & 7) << 3 |
                    (uint64_t)(tss[TSS_MAGFILTER] & 7) << 6 |
                    (uint64_t)(tss[TSS_MINFILTER] & 7) << 9 |
                    (uint64_t)(tss[TSS_MIPFILTER] & 7) << 12 |
                    (uint64_t)(tss[TSS_ADDRESSW] & 7) << 15 | (uint64_t)base << 18 |
+                   (uint64_t)(aniso_key & 31u) << 22 |
                    (uint64_t)tss[TSS_BORDERCOLOR] << 32;
     uint64_t key2 = tss[TSS_MIPMAPLODBIAS] | (uint64_t)lod_down << 32;
     /* one per stage a draw: the index last found for the key's hash, before the scan */
