@@ -39,7 +39,6 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.ImageView
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import android.widget.ScrollView
@@ -1782,9 +1781,149 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     }
   }
 
+  /**
+   * The quick menu's line icons, drawn as thin light-green strokes like the
+   * approved reference image (no raster assets in the repo): chip, diamond,
+   * gear, info, monitor, download, cube, power, layers, sparkle, trash,
+   * check — and the "LSFG" text, which the image shows as text, not an icon.
+   */
+  private enum class MenuIconKind { CHIP, DIAMOND, GEAR, GEAR_PLUS, INFO, MONITOR, DOWNLOAD, CUBE, POWER, LAYERS, SPARKLE, TRASH, CHECK, TEXT_LSFG }
+
+  private class MenuIconView(context: Context, kind: MenuIconKind, color: Int = Color.rgb(155, 230, 154)) : View(context) {
+    var kind: MenuIconKind = kind
+      set(value) { field = value; invalidate() }
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      this.color = color
+      style = Paint.Style.STROKE
+      strokeCap = Paint.Cap.ROUND
+      strokeJoin = Paint.Join.ROUND
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      this.color = color
+      style = Paint.Style.FILL
+      textAlign = Paint.Align.CENTER
+      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+      super.onDraw(canvas)
+      val size = minOf(width, height).toFloat()
+      if (size <= 0f) return
+      val s = size / 24f
+      canvas.save()
+      canvas.translate((width - 24f * s) / 2f, (height - 24f * s) / 2f)
+      canvas.scale(s, s)
+      strokePaint.strokeWidth = 1.8f
+      when (kind) {
+        MenuIconKind.CHIP -> {
+          canvas.drawRoundRect(6f, 6f, 18f, 18f, 2f, 2f, strokePaint)
+          canvas.drawRoundRect(9.5f, 9.5f, 14.5f, 14.5f, 1f, 1f, strokePaint)
+          for (p in listOf(9f, 12f, 15f)) {
+            canvas.drawLine(p, 2.5f, p, 6f, strokePaint)
+            canvas.drawLine(p, 18f, p, 21.5f, strokePaint)
+            canvas.drawLine(2.5f, p, 6f, p, strokePaint)
+            canvas.drawLine(18f, p, 21.5f, p, strokePaint)
+          }
+        }
+        MenuIconKind.DIAMOND -> {
+          canvas.drawPath(Path().apply {
+            moveTo(12f, 3f); lineTo(21f, 12f); lineTo(12f, 21f); lineTo(3f, 12f); close()
+          }, strokePaint)
+        }
+        MenuIconKind.GEAR -> drawGear(canvas, 12f, 12f, 3.4f, 6.2f, 8.4f)
+        MenuIconKind.GEAR_PLUS -> {
+          drawGear(canvas, 10.5f, 10.5f, 3f, 5.4f, 7.4f)
+          canvas.drawLine(18f, 15f, 18f, 21f, strokePaint)
+          canvas.drawLine(15f, 18f, 21f, 18f, strokePaint)
+        }
+        MenuIconKind.INFO -> {
+          canvas.drawCircle(12f, 12f, 8.5f, strokePaint)
+          canvas.drawCircle(12f, 7.6f, 1f, fillPaint)
+          canvas.drawLine(12f, 11f, 12f, 17f, strokePaint)
+        }
+        MenuIconKind.MONITOR -> {
+          canvas.drawRoundRect(3f, 4.5f, 21f, 15.5f, 1.5f, 1.5f, strokePaint)
+          canvas.drawLine(12f, 15.5f, 12f, 18.5f, strokePaint)
+          canvas.drawLine(8f, 18.5f, 16f, 18.5f, strokePaint)
+        }
+        MenuIconKind.DOWNLOAD -> {
+          canvas.drawPath(Path().apply {
+            moveTo(6.5f, 9.5f); lineTo(12f, 15f); lineTo(17.5f, 9.5f)
+          }, strokePaint)
+          canvas.drawLine(12f, 4f, 12f, 14f, strokePaint)
+          canvas.drawLine(4.5f, 20f, 19.5f, 20f, strokePaint)
+        }
+        MenuIconKind.CUBE -> {
+          canvas.drawPath(Path().apply {
+            moveTo(12f, 3.5f); lineTo(20f, 8f); lineTo(12f, 12.5f); lineTo(4f, 8f); close()
+          }, strokePaint)
+          canvas.drawPath(Path().apply {
+            moveTo(4f, 8f); lineTo(12f, 12.5f); lineTo(12f, 20f); lineTo(4f, 15.5f); close()
+          }, strokePaint)
+          canvas.drawPath(Path().apply {
+            moveTo(20f, 8f); lineTo(12f, 12.5f); lineTo(12f, 20f); lineTo(20f, 15.5f); close()
+          }, strokePaint)
+        }
+        MenuIconKind.POWER -> {
+          canvas.drawArc(RectF(5.5f, 5.5f, 18.5f, 18.5f), -60f, 300f, false, strokePaint)
+          canvas.drawLine(12f, 3.5f, 12f, 9.5f, strokePaint)
+        }
+        MenuIconKind.LAYERS -> {
+          canvas.drawPath(Path().apply {
+            moveTo(12f, 4f); lineTo(21f, 8.5f); lineTo(12f, 13f); lineTo(3f, 8.5f); close()
+          }, strokePaint)
+          canvas.drawPath(Path().apply {
+            moveTo(3f, 12.5f); lineTo(12f, 17f); lineTo(21f, 12.5f)
+          }, strokePaint)
+          canvas.drawPath(Path().apply {
+            moveTo(3f, 16.5f); lineTo(12f, 21f); lineTo(21f, 16.5f)
+          }, strokePaint)
+        }
+        MenuIconKind.SPARKLE -> {
+          canvas.drawPath(Path().apply {
+            moveTo(12f, 2f); lineTo(13.8f, 10.2f); lineTo(22f, 12f); lineTo(13.8f, 13.8f)
+            lineTo(12f, 22f); lineTo(10.2f, 13.8f); lineTo(2f, 12f); lineTo(10.2f, 10.2f); close()
+          }, strokePaint)
+        }
+        MenuIconKind.TRASH -> {
+          canvas.drawLine(8f, 6.5f, 16f, 6.5f, strokePaint)
+          canvas.drawPath(Path().apply {
+            moveTo(10f, 6.5f); lineTo(10f, 4.5f); lineTo(14f, 4.5f); lineTo(14f, 6.5f)
+          }, strokePaint)
+          canvas.drawPath(Path().apply {
+            moveTo(6f, 6.5f); lineTo(18f, 6.5f); lineTo(17f, 20f); lineTo(7f, 20f); close()
+          }, strokePaint)
+          canvas.drawLine(10.5f, 10f, 10.5f, 16.5f, strokePaint)
+          canvas.drawLine(13.5f, 10f, 13.5f, 16.5f, strokePaint)
+        }
+        MenuIconKind.CHECK -> {
+          canvas.drawPath(Path().apply {
+            moveTo(4.5f, 12.5f); lineTo(9.5f, 17.5f); lineTo(19.5f, 6.5f)
+          }, strokePaint)
+        }
+        MenuIconKind.TEXT_LSFG -> {
+          fillPaint.textSize = 7.5f
+          canvas.drawText("LSFG", 12f, 14.8f, fillPaint)
+        }
+      }
+      canvas.restore()
+    }
+
+    private fun drawGear(canvas: Canvas, cx: Float, cy: Float, hole: Float, toothFrom: Float, toothTo: Float) {
+      canvas.drawCircle(cx, cy, hole, strokePaint)
+      for (deg in 0 until 360 step 45) {
+        val rad = Math.toRadians(deg.toDouble())
+        val cos = Math.cos(rad).toFloat()
+        val sin = Math.sin(rad).toFloat()
+        canvas.drawLine(cx + cos * toothFrom, cy + sin * toothFrom, cx + cos * toothTo, cy + sin * toothTo, strokePaint)
+      }
+    }
+  }
+
   /** One entry of the quick menu's left list: icon, title, description. */
   private fun quickMenuItem(
-    icon: String,
+    icon: MenuIconKind,
     title: String,
     description: String,
     selected: Boolean,
@@ -1803,13 +1942,10 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       isClickable = true
       isFocusable = true
     }
-    row.addView(TextView(this).apply {
-      text = icon
-      setTextColor(if (destructive) Color.rgb(255, 90, 90) else Color.rgb(155, 230, 154))
-      textSize = if (icon.length == 1) 16f else 11f
-      typeface = Typeface.create("sans-serif-medium", if (icon.length == 1) Typeface.NORMAL else Typeface.BOLD)
-      gravity = Gravity.CENTER
-      layoutParams = LinearLayout.LayoutParams(dp(34), ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+    // The icon is drawn as a thin light-green stroke (or the LSFG text);
+    // exit is red. Single icon + two text lines, one row — no wrap.
+    row.addView(MenuIconView(this, icon, if (destructive) Color.rgb(255, 90, 90) else Color.rgb(155, 230, 154)).apply {
+      layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(8) }
     })
     val texts = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -1930,11 +2066,9 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
     }
-    val rightIcon = TextView(this).apply {
-      setTextColor(Color.rgb(155, 230, 154))
-      textSize = 18f
-      gravity = Gravity.CENTER
-      layoutParams = LinearLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+    // The submenu's icon (gear / LSFG text / info): swapped on selection.
+    val rightIcon = MenuIconView(this, MenuIconKind.GEAR).apply {
+      layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(8) }
     }
     val rightTitle = TextView(this).apply {
       setTextColor(Color.WHITE)
@@ -1988,29 +2122,35 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
     }
-    val resetButton = Button(this).apply {
-      text = "↺ Redefinir padrões"
-      isAllCaps = false
-      setTextColor(Color.rgb(155, 230, 154))
-      textSize = 14f
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      background = GradientDrawable().apply {
-        setColor(Color.TRANSPARENT)
-        cornerRadius = dp(12).toFloat()
-        setStroke(dp(1), Color.rgb(82, 176, 67))
+    // A footer button: a thin-stroke icon + label, in a bordered pill
+    // (reset) or a filled green pill (apply).
+    fun footerButton(label: String, kind: MenuIconKind, filled: Boolean): LinearLayout {
+      val button = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        background = GradientDrawable().apply {
+          if (filled) setColor(Color.rgb(82, 176, 67)) else setColor(Color.TRANSPARENT)
+          cornerRadius = dp(12).toFloat()
+          if (!filled) setStroke(dp(1), Color.rgb(82, 176, 67))
+        }
+        isClickable = true
+        isFocusable = true
       }
+      button.addView(MenuIconView(this, kind, if (filled) Color.WHITE else Color.rgb(155, 230, 154)).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(6) }
+      })
+      button.addView(TextView(this).apply {
+        text = label
+        setTextColor(if (filled) Color.WHITE else Color.rgb(155, 230, 154))
+        textSize = 14f
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        maxLines = 1
+      })
+      return button
     }
-    val applyButton = Button(this).apply {
-      text = "✓ Aplicar"
-      isAllCaps = false
-      setTextColor(Color.WHITE)
-      textSize = 14f
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      background = GradientDrawable().apply {
-        setColor(Color.rgb(82, 176, 67))
-        cornerRadius = dp(12).toFloat()
-      }
-    }
+    val resetButton = footerButton("Redefinir padrões", MenuIconKind.TRASH, false)
+    val applyButton = footerButton("Aplicar", MenuIconKind.CHECK, true)
     rightFooter.addView(resetButton, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(8) })
     rightFooter.addView(applyButton, LinearLayout.LayoutParams(0, dp(48), 1f))
     rightPanel.addView(rightFooter, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
@@ -2238,28 +2378,28 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     }
 
     // --- the left menu ---
-    data class MenuEntry(val id: String, val icon: String, val title: String, val description: String, val destructive: Boolean = false)
+    data class MenuEntry(val id: String, val icon: MenuIconKind, val title: String, val description: String, val destructive: Boolean = false)
     fun buildEntries(): List<MenuEntry> {
       val shown = controlsShown ?: !hasGamepad()
       return buildList {
-        add(MenuEntry("edit", "✎", getString(R.string.overlay_menu_edit), "Posição e tamanho dos controles"))
-        add(MenuEntry("showControls", "◇", "Mostrar controles", if (shown) "Ocultar os controles na tela" else "Mostrar os controles na tela"))
-        add(MenuEntry("players", "⚙", getString(R.string.overlay_menu_controllers), "Configurar jogadores conectados"))
-        add(MenuEntry("overlay", "ⓘ", "Informações na tela", "FPS, RAM, FSR, NIS, CAS e GPU"))
-        add(MenuEntry("graphics", "▦", "Imagem e gráficos", "FSR 1.0, CAS, NIS, resolução e filtros"))
-        add(MenuEntry("lsfg", "LSFG", "LSFG • Geração de quadros", "Multiplicador, desempenho e Flow Scale"))
+        add(MenuEntry("edit", MenuIconKind.CHIP, getString(R.string.overlay_menu_edit), "Posição e tamanho dos controles"))
+        add(MenuEntry("showControls", MenuIconKind.DIAMOND, "Mostrar controles", if (shown) "Ocultar os controles na tela" else "Mostrar os controles na tela"))
+        add(MenuEntry("players", MenuIconKind.GEAR_PLUS, getString(R.string.overlay_menu_controllers), "Configurar jogadores conectados"))
+        add(MenuEntry("overlay", MenuIconKind.INFO, "Informações na tela", "FPS, RAM, FSR, NIS, CAS e GPU"))
+        add(MenuEntry("graphics", MenuIconKind.MONITOR, "Imagem e gráficos", "FSR 1.0, CAS, NIS, resolução e filtros"))
+        add(MenuEntry("lsfg", MenuIconKind.TEXT_LSFG, "LSFG • Geração de quadros", "Multiplicador, desempenho e Flow Scale"))
         if (nativeStatesAvailable()) {
-          add(MenuEntry("save", "▣", getString(R.string.overlay_menu_save_state), "Salvar o progresso em um slot"))
-          add(MenuEntry("load", "↓", getString(R.string.overlay_menu_load_state), "Carregar ou excluir um estado salvo"))
+          add(MenuEntry("save", MenuIconKind.MONITOR, getString(R.string.overlay_menu_save_state), "Salvar o progresso em um slot"))
+          add(MenuEntry("load", MenuIconKind.DOWNLOAD, getString(R.string.overlay_menu_load_state), "Carregar ou excluir um estado salvo"))
         }
         if (discUri != null && !gameKey().startsWith("path:")) {
-          add(MenuEntry("mods", "▤", "Baixar mods e patches", "Conteúdo compatível deste jogo"))
+          add(MenuEntry("mods", MenuIconKind.CUBE, "Baixar mods e patches", "Conteúdo compatível deste jogo"))
         }
         if (runCheats.isNotEmpty()) {
-          add(MenuEntry("cheats", "★", getString(R.string.overlay_menu_cheats), "Ativar ou desativar trapaças do jogo"))
+          add(MenuEntry("cheats", MenuIconKind.SPARKLE, getString(R.string.overlay_menu_cheats), "Ativar ou desativar trapaças do jogo"))
         }
         val exit = if (launchedExternally) R.string.overlay_menu_exit_frontend else R.string.overlay_menu_exit
-        add(MenuEntry("exit", "⏻", getString(exit), "Fechar o jogo", destructive = true))
+        add(MenuEntry("exit", MenuIconKind.POWER, getString(exit), "Fechar o jogo", destructive = true))
       }
     }
 
@@ -2294,19 +2434,19 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       rightContent.removeAllViews()
       when (id) {
         "graphics" -> {
-          rightIcon.text = "▦"
+          rightIcon.kind = MenuIconKind.GEAR
           rightTitle.text = "Imagem e gráficos"
           graphicsRows(rightContent)
           rightFooter.visibility = View.VISIBLE
         }
         "lsfg" -> {
-          rightIcon.text = "LSFG"
+          rightIcon.kind = MenuIconKind.TEXT_LSFG
           rightTitle.text = "LSFG • Geração de quadros"
           lsfgRows(rightContent)
           rightFooter.visibility = View.GONE
         }
         "overlay" -> {
-          rightIcon.text = "ⓘ"
+          rightIcon.kind = MenuIconKind.INFO
           rightTitle.text = "Informações na tela"
           overlayRows(rightContent)
           rightFooter.visibility = View.GONE
