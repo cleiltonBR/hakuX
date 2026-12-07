@@ -44,7 +44,11 @@ typedef struct HleFfhwKey {
     uint8_t texgen[4][4];               /* stage, S T R Q: HLE_FFHW_TG_* */
     uint8_t texmat;                     /* SET_TEXTURE_MATRIX_ENABLE, a bit per stage */
     uint8_t points;                     /* SET_POINT_PARAMS_ENABLE */
-    uint8_t pad[6];
+    uint8_t two_side;                   /* SET_LIGHT_TWO_SIDE_ENABLE (0x17C4) */
+    uint8_t bsrc[4];                    /* SET_COLOR_MATERIAL bits 8-15: the back
+                                           emission, ambient, diffuse, specular
+                                           sources (same 0/1/2 as src) */
+    uint8_t pad[1];
 } HleFfhwKey;                           /* 48 bytes: three program slots */
 
 #define HLE_FFHW_SLOTS (sizeof(HleFfhwKey) / 16)
@@ -65,7 +69,13 @@ enum {
     HLE_FFHW_C_PARAMS = 73,             /* specular power (front, back), point size */
     HLE_FFHW_C_POINT = 74,              /* SET_POINT_PARAMS (8) */
     HLE_FFHW_C_LIGHTS = 76,             /* per light HLE_FFHW_LIGHT_VEC4: */
-    HLE_FFHW_COUNT = 156,
+    HLE_FFHW_C_BACK_LIGHTS = 156,       /* per light 3 vec4 (back ambient, diffuse,
+                                           specular: SET_BACK_LIGHT_* at 0x0C00,
+                                           16 words a light) */
+    HLE_FFHW_C_BACK_AMBIENT = 180,      /* SET_BACK_SCENE_AMBIENT_COLOR (0x17A0),
+                                           SET_BACK_MATERIAL_ALPHA (0x17AC) in .w */
+    HLE_FFHW_C_BACK_EMISSION = 181,     /* SET_BACK_MATERIAL_EMISSION (0x17B0) */
+    HLE_FFHW_COUNT = 182,
 };
 enum {
     HLE_FFHW_L_AMBIENT, HLE_FFHW_L_DIFFUSE, HLE_FFHW_L_SPECULAR,

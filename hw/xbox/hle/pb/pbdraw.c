@@ -353,7 +353,10 @@ static void ff_regs_init(void)
         { 0x0480, 0x07C0 },     /* modelview, inverse, composite, texture matrices */
         { 0x0840, 0x0940 },     /* texgen planes */
         { 0x09D0, 0x0A60 },     /* fog plane, specular, ambient, viewport offset, point, eye */
+        { 0x0C00, 0x0E00 },     /* back lights */
         { 0x1000, 0x1400 },     /* lights */
+        { 0x17A0, 0x17BC },     /* back scene ambient, material alpha, emission */
+        { 0x17C4, 0x17C8 },     /* two-sided lighting enable */
         { 0x1E28, 0x1E40 },     /* back specular */
     };
     memset(g_ff_regs, 0, sizeof(g_ff_regs));
@@ -1996,6 +1999,16 @@ static uint64_t ff_program(void)
         k.texmat |= (uint8_t)((R(0x0420 + 4 * s) & 1) << s);
     }
     k.points = R(0x0318) & 1;
+    k.two_side = R(0x17C4) & 1;                 /* SET_LIGHT_TWO_SIDE_ENABLE */
+    if (k.lighting && k.two_side) {
+        /* SET_COLOR_MATERIAL bits 8-15: the back material sources (xemu
+         * v0.8.140, PR #3204); read only when they matter, so the key does
+         * not split while two-sided lighting is off */
+        uint32_t cm = R(0x0298);
+        for (unsigned i = 0; i < 4; i++) {
+            k.bsrc[i] = (uint8_t)((cm >> (8 + 2 * i)) & 3);
+        }
+    }
     return send_vsh(&k, HLE_FFHW_SLOTS, &g_vh_ff);
 }
 
@@ -2034,7 +2047,20 @@ static void ff_consts(float (*c)[4])
         regs_f(l[HLE_FFHW_L_SPOT], b + 0x4C, 4);
         regs_f(l[HLE_FFHW_L_POSITION], b + 0x5C, 3);
         regs_f(l[HLE_FFHW_L_ATTENUATION], b + 0x68, 3);
+        /* the back lights (xemu v0.8.140, PR #3204): the same three colours
+         * at 0x0C00, 16 words a light (no range / half-vector / spot) */
+        float (*bl)[4] = &c[HLE_FFHW_C_BACK_LIGHTS + 3 * i];
+        uint32_t bb = 0x0C00 + 64 * i;
+        regs_f(bl[HLE_FFHW_L_AMBIENT], bb + 0x00, 3);
+        regs_f(bl[HLE_FFHW_L_DIFFUSE], bb + 0x0C, 3);
+        regs_f(bl[HLE_FFHW_L_SPECULAR], bb + 0x18, 3);
     }
+    /* the back material: scene ambient (0x17A0) with the back material alpha
+     * (0x17AC) in .w, and the back material emission (0x17B0) — the front
+     * slots' counterparts (0x0A10 / 0x03B4 / 0x03A8) */
+    regs_f(c[HLE_FFHW_C_BACK_AMBIENT], 0x17A0, 3);
+    regs_f(&c[HLE_FFHW_C_BACK_AMBIENT][3], 0x17AC, 1);
+    regs_f(c[HLE_FFHW_C_BACK_EMISSION], 0x17B0, 3);
 }
 
 /* Bytes of one element of an NV2A vertex array format (type 3:0, size 7:4) */
@@ -3207,6 +3233,7 @@ static void emit(HleCmdDraw *d)
     d->vsh = ff ? ff_program() : program();
     d->consts_off = c_off;
     d->fog_off = HLE_DRAW_NO_UBO;
+    d->two_side = R(0x17C4) & 1;                /* SET_LIGHT_TWO_SIDE_ENABLE */
     if (!ff) {
         /* the carried oFog for this draw's vertex shader: 16 bytes in the
          * arena, 256-aligned (a dynamic uniform offset must be

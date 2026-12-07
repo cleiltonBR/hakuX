@@ -308,6 +308,14 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
     for (unsigned s = 0; s < 3; s++) {
         hilo1 |= ((k->dot_map >> (4 * s)) & 7) == 4;
     }
+    /* two-sided lighting (xemu v0.8.140, PR #3204): the back colours, at
+     * the vertex stage's locations 7/8 */
+    char back[160] = "";
+    if (k->two_side) {
+        snprintf(back, sizeof(back),
+                 "layout(location = 7) %sin vec4 vBack0;\n"
+                 "layout(location = 8) %sin vec4 vBack1;\n", interp, interp);
+    }
     put(&b, "#version 450\n#extension GL_EXT_nonuniform_qualifier : require\n%s",
         hle_push_glsl());
     put(&b, "layout(set = 0, binding = 0) uniform texture2D uTex2D[];\n"
@@ -321,7 +329,7 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
             "layout(location = 4) in vec4 vTex2;\n"
             "layout(location = 5) in vec4 vTex3i;\n"
             "layout(location = 6) in float vFog;\n"
-            "%s%s%s"
+            "%s%s%s%s"
             "layout(location = 0) out vec4 oColor;\n"
             "vec4 col(uint c) { return unpackUnorm4x8(c).zyxw; }\n"
             HLE_NVPROJ_GLSL
@@ -361,8 +369,8 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
             "  return mix(v, v - 256.0, greaterThanEqual(v, vec2(128.0))) / 127.0;\n"
             "}\n"
             "void main() {\n"
-            "  vec4 v0 = vDiffuse, v1 = vSpecular;\n"
-            "  vec4 vTex3 = %s;\n", interp, interp, k->wbuf ? HLE_WBUF_IN_GLSL : "",
+            "  %s\n"
+            "  vec4 vTex3 = %s;\n", interp, interp, back, k->wbuf ? HLE_WBUF_IN_GLSL : "",
         (k->fbfetch & ~HLE_FB_ZEQ) || k->sblend ?
             "layout(input_attachment_index = 0, set = 2, binding = 0) "
             "uniform subpassInput uFb;\n" : "",
@@ -378,6 +386,10 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
          * stage maps so: other shaders' text, and their cached SPIR-V, stay) */
         hilo1 ? "  if (m == 4u) { uvec4 i = uvec4(c * 255.0 + 0.5);\n"
                 "    return vec3(float(i.a << 8 | i.r), float(i.g << 8 | i.b), 65535.0) / 65535.0; }\n" : "",
+        /* back faces take the back colours (xemu v0.8.140, PR #3204) */
+        k->two_side ? "vec4 v0 = gl_FrontFacing ? vDiffuse : vBack0, "
+                      "v1 = gl_FrontFacing ? vSpecular : vBack1;"
+                  : "vec4 v0 = vDiffuse, v1 = vSpecular;",
         k->point_sprite ? "vec4(gl_PointCoord, 1.0, 1.0)" : "vTex3i");
     if (k->wbuf) {
         put(&b, HLE_WBUF_CALC_GLSL);

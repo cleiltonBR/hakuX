@@ -106,6 +106,11 @@ static void lighting(Buf *b, const HleFfhwKey *k)
 {
     if (!k->lighting) {
         put(b, "    oD0 = v3;\n    oD1 = v4;\n");
+        if (k->two_side) {
+            /* Back facing colors are not passed through when lighting is
+             * disabled (xemu v0.8.140, PR #3204). */
+            put(b, "    oB0 = vec4(0.0, 0.0, 0.0, 1.0);\n    oB1 = vec4(0.0, 0.0, 0.0, 1.0);\n");
+        }
         return;
     }
     const char *alpha = k->src[2] == 1 ? "v3.a" : k->src[2] == 2 ? "v4.a" : "c[%u].w";
@@ -120,6 +125,23 @@ static void lighting(Buf *b, const HleFfhwKey *k)
         k->src[1] == 0 ? amb : src_rgb(k->src[1]), HLE_FFHW_C_EMISSION,
         k->src[0] == 0 ? amb : src_rgb(k->src[0]), a);
     put(b, "    oD1 = vec4(0.0, 0.0, 0.0, v4.a);\n");
+    if (k->two_side) {
+        /* the back colours, the front formula with the back registers:
+         * D3D fills the back scene ambient, material emission and material
+         * alpha (0x17A0/0x17B0/0x17AC) from the back material with the same
+         * folding it applies to the front ones, and the back material
+         * sources (SET_COLOR_MATERIAL bits 8-15) select the front vertex
+         * diffuse and specular colours as factors, as xemu does */
+        const char *balpha = k->bsrc[2] == 1 ? "v3.a" : k->bsrc[2] == 2 ? "v4.a" : "c[%u].w";
+        char ba[32];
+        snprintf(ba, sizeof(ba), balpha, HLE_FFHW_C_BACK_AMBIENT);
+        char bamb[16];
+        snprintf(bamb, sizeof(bamb), "c[%u].rgb", HLE_FFHW_C_BACK_AMBIENT);
+        put(b, "    oB0 = vec4(%s * c[%u].rgb + %s, %s);\n",
+            k->bsrc[1] == 0 ? bamb : src_rgb(k->bsrc[1]), HLE_FFHW_C_BACK_EMISSION,
+            k->bsrc[0] == 0 ? bamb : src_rgb(k->bsrc[0]), ba);
+        put(b, "    oB1 = vec4(0.0, 0.0, 0.0, v4.a);\n");
+    }
     /* the direction to the eye: the eye position for a local viewer, else
      * along -z (D3D's eye space looks down +z) */
     if (k->local_eye) {
@@ -134,8 +156,8 @@ static void lighting(Buf *b, const HleFfhwKey *k)
             continue;
         }
         put(b, "    { /* light %u */\n"
-               "      float att = 1.0, nl, nh;\n"
-               "      bool lit = true;\n", i);
+               "      float att = 1.0, nl, nh%s;\n"
+               "      bool lit = true;\n", i, k->two_side ? ", bnl, bnh" : "");
         if (t == 1) {
             put(b, "      vec3 Ld = normalize(c[%u].xyz);\n"
                    "      nl = max(dot(tN, Ld), 0.0);\n", L + HLE_FFHW_L_DIRECTION);
@@ -143,6 +165,15 @@ static void lighting(Buf *b, const HleFfhwKey *k)
                 put(b, "      nh = max(dot(tN, normalize(Ld + eyeV)), 0.0);\n");
             } else {
                 put(b, "      nh = max(dot(tN, c[%u].xyz), 0.0);\n", L + HLE_FFHW_L_HALF);
+            }
+            if (k->two_side) {
+                /* back facing: the negated normal (xemu v0.8.140, PR #3204) */
+                put(b, "      bnl = max(dot(-tN, Ld), 0.0);\n");
+                if (k->local_eye) {
+                    put(b, "      bnh = max(dot(-tN, normalize(Ld + eyeV)), 0.0);\n");
+                } else {
+                    put(b, "      bnh = max(dot(-tN, c[%u].xyz), 0.0);\n", L + HLE_FFHW_L_HALF);
+                }
             }
         } else {
             put(b, "      vec3 VP = c[%u].xyz - tPos.xyz / tPos.w;\n"
@@ -154,6 +185,10 @@ static void lighting(Buf *b, const HleFfhwKey *k)
                    "      nl = max(dot(tN, VP), 0.0);\n"
                    "      nh = max(dot(tN, normalize(VP + eyeV)), 0.0);\n",
                 L + HLE_FFHW_L_POSITION, L + HLE_FFHW_L_RANGE, L + HLE_FFHW_L_ATTENUATION);
+            if (k->two_side) {
+                put(b, "      bnl = max(dot(-tN, VP), 0.0);\n"
+                       "      bnh = max(dot(-tN, normalize(VP + eyeV)), 0.0);\n");
+            }
             if (t == 3) {
                 /* D3D's spot: the direction scaled by 1 / (cos(theta/2) -
                  * cos(phi/2)), w = -cos(phi/2) times that: rho past the
@@ -171,10 +206,24 @@ static void lighting(Buf *b, const HleFfhwKey *k)
                "        oD0.rgb += c[%u].rgb * att;\n"
                "        oD0.rgb += %s * c[%u].rgb * (att * nl);\n"
                "        oD1.rgb += %s * c[%u].rgb * (att * pf);\n"
-               "      }\n"
-               "    }\n",
+               "      }\n",
             HLE_FFHW_C_PARAMS, L + HLE_FFHW_L_AMBIENT, src_rgb(k->src[2]), L + HLE_FFHW_L_DIFFUSE,
             src_rgb(k->src[3]), L + HLE_FFHW_L_SPECULAR);
+        if (k->two_side) {
+            /* the same terms with the back light colours, the negated
+             * normal and the back specular power (c[PARAMS].y, from
+             * 0x1E28), the back material sources as factors */
+            const unsigned BL = HLE_FFHW_C_BACK_LIGHTS + 3 * i;
+            put(b, "      if (lit) {\n"
+                   "        float bpf = bnl == 0.0 || bnh == 0.0 ? 0.0 : pow(bnh, c[%u].y);\n"
+                   "        oB0.rgb += c[%u].rgb * att;\n"
+                   "        oB0.rgb += %s * c[%u].rgb * (att * bnl);\n"
+                   "        oB1.rgb += %s * c[%u].rgb * (att * bpf);\n"
+                   "      }\n",
+                HLE_FFHW_C_PARAMS, BL + HLE_FFHW_L_AMBIENT, src_rgb(k->bsrc[2]),
+                BL + HLE_FFHW_L_DIFFUSE, src_rgb(k->bsrc[3]), BL + HLE_FFHW_L_SPECULAR);
+        }
+        put(b, "    }\n");
     }
 }
 
@@ -199,13 +248,21 @@ size_t hle_ffhw_glsl(const uint32_t *tokens, unsigned nslots, const HleVshKey *v
     }
     texgen(&b, &k);
     lighting(&b, &k);
-    put(&b, "    oB0 = v7;\n    oB1 = v8;\n");
+    if (!k.two_side) {
+        put(&b, "    oB0 = v7;\n    oB1 = v8;\n");
+    }
     if (!k.specular) {
         put(&b, "    oD1 = vec4(0.0, 0.0, 0.0, 1.0);\n    oB1 = vec4(0.0, 0.0, 0.0, 1.0);\n");
     } else {
         if (!k.separate_spec) {
             if (k.lighting) {
                 put(&b, "    oD0.rgb += oD1.rgb;\n");
+                if (k.two_side) {
+                    /* the back specular folds into the back diffuse, and
+                     * the front vertex specular colour is passed through
+                     * as the back specular (xemu v0.8.140, PR #3204) */
+                    put(&b, "    oB0.rgb += oB1.rgb;\n    oB1 = v4;\n");
+                }
             }
             put(&b, "    oD1 = v4;\n");
         }

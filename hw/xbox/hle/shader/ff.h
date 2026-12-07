@@ -81,6 +81,9 @@ typedef struct HleFfVsKey {
                                          as two 16-bit halves (a declaration's) */
     uint8_t zclamp;                   /* depth clamped, not clipped (the pipeline's: in
                                          the padding, as HleVshKey's) */
+    uint8_t two_side;                 /* SET_LIGHT_TWO_SIDE_ENABLE (0x17C4): the back
+                                         colours are the front ones (no back uniforms
+                                         in this shader's block) */
 } HleFfVsKey;
 
 /* The FF uniform block (set 1, binding 0: the dynamic window the vertex
@@ -149,6 +152,8 @@ typedef struct HleFfPsKey {
                                          its pixel as the earlier draws left it (uFb),
                                          as the NV2A's texture unit reads the memory
                                          the draw renders */
+    uint8_t two_side;                 /* SET_LIGHT_TWO_SIDE_ENABLE (0x17C4): back
+                                         faces take the back colours (vBack0/1) */
 } HleFfPsKey;
 
 /* Push constants (std430 layout, <= 256 bytes: 256 used); HLE_PUSH_GLSL

@@ -3508,6 +3508,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         k.vs.ntex = HLE_FF_STAGES;
         k.psh = 1;
         hle_psh_key(s->rs, &k.pk);
+        k.pk.two_side = c->two_side;        /* SET_LIGHT_TWO_SIDE_ENABLE */
         k.pk.fbfetch = hle_draw_fb_stages(c, rt_id);
         k.pk.alpha_test = s->rs[RS_ALPHATESTENABLE] != 0;
         k.pk.alpha_func = s->rs[RS_ALPHAFUNC] >= 0x200 ? (s->rs[RS_ALPHAFUNC] - 0x200) & 7 : 7;
@@ -3691,6 +3692,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     bool rhw = (k.vs.fvf & HLE_FVF_POSITION_MASK) == HLE_FVF_XYZRHW;
     bool ff_ubo = false;
     if (!prog) {
+        k.vs.two_side = c->two_side;        /* SET_LIGHT_TWO_SIDE_ENABLE */
         /* the fog distance as D3D programs the NV2A fog generator */
         if (s->rs[RS_FOGENABLE]) {
             k.vs.fog_src = !(s->rs[RS_FOGTABLEMODE] & 3) ? HLE_FOG_SRC_SPEC_ALPHA :
@@ -3732,6 +3734,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         k.ps.alpha_test = s->rs[RS_ALPHATESTENABLE] != 0;
         k.ps.alpha_func = s->rs[RS_ALPHAFUNC] >= 0x200 ? (s->rs[RS_ALPHAFUNC] - 0x200) & 7 : 7;
         k.ps.specular = s->rs[RS_SPECULARENABLE] != 0;
+        k.ps.two_side = c->two_side;        /* SET_LIGHT_TWO_SIDE_ENABLE */
         k.ps.fog = s->rs[RS_FOGENABLE] ? (s->rs[RS_FOGTABLEMODE] & 3) + 1 : 0;
         k.ps.point_sprite = c->prim == 0 && s->rs[RS_POINTSPRITEENABLE] != 0;
         k.ps.out_bgra = rt && hle_surf_out_bgra(rt->fmt);

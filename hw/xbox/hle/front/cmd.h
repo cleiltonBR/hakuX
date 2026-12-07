@@ -295,6 +295,8 @@ typedef struct HleCmdDraw {
     uint32_t fog_off;           /* program draws: arena, the carried oFog (16 bytes)
                                    for the vertex shader's carryFog uniform;
                                    HLE_DRAW_NO_UBO = none (fixed function) */
+    uint32_t two_side;          /* SET_LIGHT_TWO_SIDE_ENABLE (0x17C4): the pixel
+                                   shaders pick the back colours for back faces */
     float zscale;               /* 1 / depth-buffer maximum (programs, W-buffering);
                                    2^-n for the integer formats (HLE_ZNORM_GLSL) */
     uint32_t guest_vb;          /* read in place from guest RAM (offset = PA): bindings
