@@ -1784,10 +1784,11 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
   /**
    * The quick menu's line icons, drawn as thin light-green strokes like the
    * approved reference image (no raster assets in the repo): chip, diamond,
-   * gear, info, monitor, download, cube, power, layers, sparkle, trash,
-   * check — and the "LSFG" text, which the image shows as text, not an icon.
+   * gear, info, monitor, download arrow (down for save, up for load), cube,
+   * power, layers, sparkle, trash, check — and the "LSFG" text, which the
+   * image shows as text, not an icon.
    */
-  private enum class MenuIconKind { CHIP, DIAMOND, GEAR, GEAR_PLUS, INFO, MONITOR, DOWNLOAD, CUBE, POWER, LAYERS, SPARKLE, TRASH, CHECK, TEXT_LSFG }
+  private enum class MenuIconKind { CHIP, DIAMOND, GEAR, GEAR_PLUS, INFO, MONITOR, DOWNLOAD, UP_ARROW, CUBE, POWER, LAYERS, SPARKLE, TRASH, CHECK, TEXT_LSFG }
 
   private class MenuIconView(context: Context, kind: MenuIconKind, color: Int = Color.rgb(155, 230, 154)) : View(context) {
     var kind: MenuIconKind = kind
@@ -1852,6 +1853,14 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
             moveTo(6.5f, 9.5f); lineTo(12f, 15f); lineTo(17.5f, 9.5f)
           }, strokePaint)
           canvas.drawLine(12f, 4f, 12f, 14f, strokePaint)
+          canvas.drawLine(4.5f, 20f, 19.5f, 20f, strokePaint)
+        }
+        // The same arrow, pointing up: load. Save uses DOWNLOAD (down).
+        MenuIconKind.UP_ARROW -> {
+          canvas.drawPath(Path().apply {
+            moveTo(6.5f, 14.5f); lineTo(12f, 9f); lineTo(17.5f, 14.5f)
+          }, strokePaint)
+          canvas.drawLine(12f, 10f, 12f, 20f, strokePaint)
           canvas.drawLine(4.5f, 20f, 19.5f, 20f, strokePaint)
         }
         MenuIconKind.CUBE -> {
@@ -2389,8 +2398,8 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         add(MenuEntry("graphics", MenuIconKind.MONITOR, "Imagem e gráficos", "FSR 1.0, CAS, NIS, resolução e filtros"))
         add(MenuEntry("lsfg", MenuIconKind.TEXT_LSFG, "LSFG • Geração de quadros", "Multiplicador, desempenho e Flow Scale"))
         if (nativeStatesAvailable()) {
-          add(MenuEntry("save", MenuIconKind.MONITOR, getString(R.string.overlay_menu_save_state), "Salvar o progresso em um slot"))
-          add(MenuEntry("load", MenuIconKind.DOWNLOAD, getString(R.string.overlay_menu_load_state), "Carregar ou excluir um estado salvo"))
+          add(MenuEntry("save", MenuIconKind.DOWNLOAD, getString(R.string.overlay_menu_save_state), "Salvar o progresso em um slot"))
+          add(MenuEntry("load", MenuIconKind.UP_ARROW, getString(R.string.overlay_menu_load_state), "Carregar ou excluir um estado salvo"))
         }
         if (discUri != null && !gameKey().startsWith("path:")) {
           add(MenuEntry("mods", MenuIconKind.CUBE, "Baixar mods e patches", "Conteúdo compatível deste jogo"))
