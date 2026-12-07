@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -95,6 +96,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.absoluteValue
@@ -275,10 +277,10 @@ fun LibraryScreen(
 /**
  * The home's content: the featured hero, the "Em destaque" cover carousel,
  * the "Biblioteca" grid, and the slogan. Cards stay cheap to compose (a
- * bordered box, a bitmap the view model decoded, the long-press menu
- * composed only while it is open); with a controller the focused card is
- * outlined in green, A starts its game, Y or select (or holding A) opens
- * its menu.
+ * bare cover with a soft shadow in the grid, a bitmap the view model
+ * decoded, the long-press menu composed only while it is open); with a
+ * controller the focused card is outlined in green, A starts its game, Y
+ * or select (or holding A) opens its menu.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -378,9 +380,9 @@ private fun HomeLibrary(
     item(key = "library-label") {
       Text("BIBLIOTECA", Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
     }
-    val columns = if (landscape) 4 else 2
+    val columns = if (landscape) 4 else 3
     items(games.chunked(columns), key = { row -> row.first().uri.toString() }) { row ->
-      Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (game in row) {
           GridCard(
             game = game,
@@ -398,7 +400,7 @@ private fun HomeLibrary(
         }
         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
       }
-      Spacer(Modifier.height(8.dp))
+      Spacer(Modifier.height(12.dp))
     }
     item(key = "footer") {
       Text(
@@ -563,7 +565,9 @@ private fun FeaturedCard(
   }
 }
 
-/** One card of the "Biblioteca" grid. */
+/** One card of the "Biblioteca" grid: the bare cover (no card background, no
+ * green frame), the bold title and the ID + region flags below it — the
+ * approved compact grid image (three columns in portrait, tight spacing). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GridCard(
@@ -577,14 +581,10 @@ private fun GridCard(
   onLongClick: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
-  val shape = remember { RoundedCornerShape(16.dp) }
   var focused by remember { mutableStateOf(false) }
   val idStyle = SMALL_PRINT.copy(fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant)
-  Box(
+  Column(
     modifier
-      .clip(shape)
-      .background(colors.surfaceContainerLow)
-      .border(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
       .onFocusChanged { focused = it.isFocused }
       .onKeyEvent { e ->
         if (e.key != Key.ButtonY && e.key != Key.Menu) return@onKeyEvent false
@@ -592,12 +592,27 @@ private fun GridCard(
         true
       }
       .combinedClickable(onClick = { onLaunch(game) }, onLongClick = onLongClick),
+    horizontalAlignment = Alignment.CenterHorizontally,
   ) {
-    Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-      SeriesXGameCover(game, cover, icon, Modifier.width(41.dp * coverScale).height(58.dp * coverScale))
-      Text(game.title, Modifier.fillMaxWidth().padding(top = 5.dp), style = MaterialTheme.typography.labelLarge.copy(color = colors.onSurface), maxLines = 2, overflow = TextOverflow.Ellipsis)
-      if (disc != null && disc.titleId != 0L) IdLine(disc, idStyle)
+    // Just the cover, flat, with a small rounded corner and a soft shadow.
+    // A controller's focus keeps a green outline so navigation stays visible.
+    Box(
+      Modifier.fillMaxWidth(coverScale.coerceIn(0.5f, 1f))
+        .aspectRatio(0.71f)
+        .then(if (focused) Modifier.border(2.dp, HakuXGreen, RoundedCornerShape(6.dp)) else Modifier),
+      contentAlignment = Alignment.Center,
+    ) {
+      SeriesXGameCover(game, cover, icon, Modifier.fillMaxSize(), flat = true, corner = 6.dp, shadow = 6.dp)
     }
+    Text(
+      game.title,
+      Modifier.fillMaxWidth().padding(top = 6.dp),
+      style = MaterialTheme.typography.labelLarge.copy(color = Color.White, fontWeight = FontWeight.Bold),
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+      textAlign = TextAlign.Center,
+    )
+    if (disc != null && disc.titleId != 0L) IdLine(disc, idStyle, prefix = "ID: ")
   }
 }
 
@@ -696,6 +711,8 @@ private fun DashboardInstallDialog(j: DashboardInstall, onStart: () -> Unit, onD
 /**
  * A full-front Xbox case with a subtle spine and perspective. Box art always uses Fit,
  * so the complete scan (including its edges and title) remains visible.
+ * `flat` skips the 3D tilt for the compact library grid (bare cover, small
+ * corner, soft shadow).
  */
 @Composable
 private fun SeriesXGameCover(
@@ -703,6 +720,9 @@ private fun SeriesXGameCover(
   cover: ImageBitmap?,
   icon: ImageBitmap?,
   modifier: Modifier = Modifier,
+  flat: Boolean = false,
+  corner: Dp = 3.dp,
+  shadow: Dp = 9.dp,
 ) {
   val density = androidx.compose.ui.platform.LocalDensity.current
   Box(
@@ -710,7 +730,7 @@ private fun SeriesXGameCover(
       // The downloaded artwork already contains the complete 3D cover.
       // Do not draw an extra green plastic case behind it.
       .graphicsLayer {
-        rotationY = -9f
+        rotationY = if (flat) 0f else -9f
         cameraDistance = 18f * density.density
       },
     contentAlignment = Alignment.Center,
@@ -721,8 +741,8 @@ private fun SeriesXGameCover(
         contentDescription = "${game.title} — capa 3D",
         contentScale = ContentScale.Fit,
         modifier = Modifier.fillMaxSize()
-          .shadow(9.dp, RoundedCornerShape(3.dp))
-          .clip(RoundedCornerShape(3.dp)),
+          .shadow(shadow, RoundedCornerShape(corner))
+          .clip(RoundedCornerShape(corner)),
       )
     } else if (icon != null) {
       Image(
@@ -747,9 +767,10 @@ private fun SeriesXGameCover(
  * ID and the regions' labels.
  */
 @Composable
-private fun IdLine(disc: DiscInfo, style: TextStyle) {
+private fun IdLine(disc: DiscInfo, style: TextStyle, prefix: String = "") {
   val line = remember(disc.titleId, disc.regions) {
     buildAnnotatedString {
+      if (prefix.isNotEmpty()) append(prefix)
       append(disc.titleIdText)
       for (region in REGIONS) {
         if (disc.regions and region.bit != 0) {
