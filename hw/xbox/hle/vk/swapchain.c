@@ -301,6 +301,15 @@ void hle_present_set_postfx(const HlePostFx *postfx)
     next.contrast = next.contrast < 0.0f ? 0.0f : next.contrast > 2.0f ? 2.0f : next.contrast;
     next.temperature = next.temperature < -1.0f ? -1.0f : next.temperature > 1.0f ? 1.0f : next.temperature;
     next.vignette = next.vignette < 0.0f ? 0.0f : next.vignette > 1.0f ? 1.0f : next.vignette;
+    /* Log on change: the chain was silent, so the last black-screen report
+     * had no postfx line at all in the log and the diagnosis was blind. */
+    if (memcmp(&g_postfx, &next, sizeof(next)) != 0) {
+        hle_log("hakuX-hle-back",
+                "postfx: enabled=%d bloom=%d (thr %.2f str %.2f) vibrance=%d (%.2f) color=%d (sat %.2f con %.2f temp %.2f vig %.2f)",
+                next.enabled, next.bloom, next.bloom_threshold, next.bloom_strength,
+                next.vibrance, next.vibrance_strength,
+                next.color, next.saturation, next.contrast, next.temperature, next.vignette);
+    }
     g_postfx = next;
 }
 
@@ -3820,10 +3829,20 @@ static bool pp_target(uint32_t w, uint32_t h)
 }
 
 /* The post chain runs when the master switch is on and at least one effect
- * is on. */
+ * is on. Vignette alone counts: it rides the color pass, whose other
+ * controls are neutral at their defaults. */
 static bool postfx_active(void)
 {
-    return g_postfx.enabled && (g_postfx.bloom || g_postfx.vibrance || g_postfx.color);
+    return g_postfx.enabled && (g_postfx.bloom || g_postfx.vibrance || g_postfx.color ||
+                                g_postfx.vignette > 0.0f);
+}
+
+/* The post path needs the final copy into the window: without it the window
+ * would be cleared and nothing drawn (black), so a missing copy pipeline
+ * disables the chain instead of blacking the screen. */
+static bool postfx_ready(void)
+{
+    return postfx_active() && g_ps.pipe[P_PP_COPY] != VK_NULL_HANDLE;
 }
 
 /* One post pass (descriptor set 4): src_view into dst, through pipe, with
@@ -3859,7 +3878,8 @@ static void postfx_run(VkCommandBuffer cb, PsFrame *f, VkImageView src_view, VkI
 {
     VkImage cur_img = g_ps.pp_img;
     VkImageView cur_view = src_view;
-    if (fsr_target(w, h)) {
+    const bool fsr_ok = fsr_target(w, h);
+    if (fsr_ok) {
         if (g_postfx.bloom && g_ps.pipe[P_PP_BLOOM]) {
             const float extra[4] = { g_postfx.bloom_threshold, g_postfx.bloom_strength,
                                      g_postfx.bloom_radius, 0.0f };
@@ -3877,7 +3897,7 @@ static void postfx_run(VkCommandBuffer cb, PsFrame *f, VkImageView src_view, VkI
             cur_img = next_img;
             cur_view = next_view;
         }
-        if (g_postfx.color && g_ps.pipe[P_PP_COLOR]) {
+        if ((g_postfx.color || g_postfx.vignette > 0.0f) && g_ps.pipe[P_PP_COLOR]) {
             const float extra[4] = { g_postfx.saturation, g_postfx.contrast,
                                      g_postfx.temperature, g_postfx.vignette };
             VkImage next_img = cur_img == g_ps.pp_img ? g_ps.fs_img : g_ps.pp_img;
@@ -3887,6 +3907,32 @@ static void postfx_run(VkCommandBuffer cb, PsFrame *f, VkImageView src_view, VkI
             cur_view = next_view;
         }
         g_ps.fs_serial = ~(uint64_t)0;
+    }
+    /* Log the chain's shape when it changes, and whenever it degrades: the
+     * last black-screen report had no postfx line at all in the log, so the
+     * next one has to show what the chain did (which effects ran, which were
+     * skipped for a missing pipeline, whether the second intermediate
+     * existed). */
+    static uint32_t s_postfx_state = ~0u;
+    const uint32_t postfx_state = (g_postfx.bloom && g_ps.pipe[P_PP_BLOOM] ? 1u : 0u) |
+                                  (g_postfx.vibrance && g_ps.pipe[P_PP_VIBRANCE] ? 2u : 0u) |
+                                  ((g_postfx.color || g_postfx.vignette > 0.0f) &&
+                                           g_ps.pipe[P_PP_COLOR] ? 4u : 0u) |
+                                  (fsr_ok ? 8u : 0u) |
+                                  (g_postfx.bloom && !g_ps.pipe[P_PP_BLOOM] ? 16u : 0u) |
+                                  (g_postfx.vibrance && !g_ps.pipe[P_PP_VIBRANCE] ? 32u : 0u) |
+                                  (g_postfx.color && !g_ps.pipe[P_PP_COLOR] ? 64u : 0u);
+    if (postfx_state != s_postfx_state) {
+        s_postfx_state = postfx_state;
+        hle_log("hakuX-hle-back",
+                "postfx: chain %ux%u ran bloom=%d vibrance=%d color=%d (skipped for missing pipeline: bloom=%d vibrance=%d color=%d; second intermediate %s)",
+                w, h, g_postfx.bloom && g_ps.pipe[P_PP_BLOOM],
+                g_postfx.vibrance && g_ps.pipe[P_PP_VIBRANCE],
+                (g_postfx.color || g_postfx.vignette > 0.0f) && g_ps.pipe[P_PP_COLOR],
+                g_postfx.bloom && !g_ps.pipe[P_PP_BLOOM],
+                g_postfx.vibrance && !g_ps.pipe[P_PP_VIBRANCE],
+                g_postfx.color && !g_ps.pipe[P_PP_COLOR],
+                fsr_ok ? "ok" : "unavailable: straight copy");
     }
     /* Final copy into the window (no ramp: the final filter pass applied
      * it). A missing copy pipeline leaves the cleared window: black, not a
@@ -4424,8 +4470,10 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
     }
     VkImage dst = g_ps.img[g_ps.idx];
     /* Post chain: the final pass lands in pp_img instead of the window,
-     * then the effects run and copy into the window. */
-    const bool post = g_ps.have && postfx_active() && pp_target(iw, ih);
+     * then the effects run and copy into the window. A missing copy pipeline
+     * never takes the post path (postfx_ready): the window would be cleared
+     * with nothing copied into it. */
+    const bool post = g_ps.have && postfx_ready() && pp_target(iw, ih);
     if (post) {
         barrier(cb, g_ps.pp_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
@@ -4487,8 +4535,9 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
         VkImage generated_dst = g_ps.img[image_index];
         /* Post chain on generated frames too: otherwise real frames would
          * be post-processed and generated ones would not, flickering the
-         * effect on and off at the LSFG multiplier. */
-        const bool generated_post = postfx_active() && pp_target(iw, ih);
+         * effect on and off at the LSFG multiplier. Same gate as the real
+         * frame: a missing copy pipeline never takes the post path. */
+        const bool generated_post = postfx_ready() && pp_target(iw, ih);
         if (generated_post) {
             barrier(cb, g_ps.pp_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,

@@ -544,11 +544,16 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
    * when neither is (nativeSetPaused).
    */
   private var activityPaused = false
-  private var menuDialogs = 0
+  /** Menu dialogs currently open: the emulation stops while one is open. A
+   * set, not a counter: if a dialog's window goes away without its dismiss
+   * listener firing, the stale entry is pruned in onResume instead of
+   * holding the game paused forever (the 23:04:24 freeze: paused, and no
+   * resume was ever requested). */
+  private val menuDialogs = mutableSetOf<AlertDialog>()
   private var nativePaused: Boolean? = null
 
   private fun syncPause() {
-    val want = activityPaused || menuDialogs > 0
+    val want = activityPaused || menuDialogs.isNotEmpty()
     if (nativePaused != want) {
       nativePaused = want
       nativeSetPaused(want)
@@ -566,15 +571,15 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     /** Translucent like the quick menu's panels (the game shows faintly through): the window itself is transparent and the content view carries the panel background. */
     translucent: Boolean = false,
   ): AlertDialog {
-    menuDialogs++
-    syncPause()
-    b.setOnDismissListener {
-      menuDialogs--
+    val dialog = b.create()
+    dialog.setOnDismissListener {
+      menuDialogs.remove(dialog)
       syncPause()
     }
+    menuDialogs.add(dialog)
+    syncPause()
     // Configure the dialog window before show() attaches its decor hierarchy.
     // ComposeView's WindowRecomposer walks up to this root to find LifecycleOwner.
-    val dialog = b.create()
     beforeShow?.invoke(dialog)
     dialog.show()
     if (translucent) {
@@ -664,6 +669,10 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
   override fun onResume() {
     super.onResume()
     activityPaused = false
+    /* A dialog whose window went away without its dismiss listener firing
+     * must not hold the game paused: drop entries that are not showing,
+     * then resume if none is open. */
+    menuDialogs.removeAll { !it.isShowing }
     syncPause() /* where it stopped (onPause), unless the menu is open */
     hideSystemBars()
     val prefs = getSharedPreferences("x1box_prefs", Context.MODE_PRIVATE)
