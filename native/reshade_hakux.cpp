@@ -41,6 +41,8 @@
 #include <cstdio>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <atomic>
 #include <exception>
 #include <filesystem>
@@ -186,34 +188,75 @@ bool ensure_device(void)
  * An effect file is depth-dependent when its source calls the depth
  * intrinsics. SMAA and Deband are excepted: they only sample depth
  * behind options that default off (predication / enable_depthbuffer),
- * so they are safe to show. */
-void scan_depth_effects(const fs::path &shaders_root)
+ * so they are safe to show.
+ *
+ * This deliberately walks the tree with opendir/readdir (C) instead
+ * of std::filesystem::recursive_directory_iterator: on this device the
+ * iterator's destruction crashed with SIGSEGV (pc=0, null-pointer call)
+ * right after the scan finished (build edd150ce, tombstone return
+ * 0x3057A8 in scan_depth_effects). A null function pointer inside
+ * libc++'s filesystem machinery cannot be caught by try/catch, so
+ * that path is gone. The traversal is depth-first with an explicit
+ * stack; the visible behaviour (which stems are hidden, the log
+ * lines) is unchanged. */
+void scan_depth_effects(const std::string &shaders_root)
 {
     g_depth_effects.clear();
-    std::error_code ec;
-    if (!fs::exists(shaders_root, ec)) return;
-    for (const auto &entry : fs::recursive_directory_iterator(shaders_root, ec)) {
-        if (ec) break;
-        if (!entry.is_regular_file(ec)) continue;
-        const fs::path p = entry.path();
-        if (p.extension() != ".fx") continue;
-        const std::string stem = p.stem().string();
-        if (stem == "SMAA" || stem == "Deband") continue;
-        FILE *f = fopen(p.string().c_str(), "rb");
-        if (f == nullptr) continue;
-        std::string src;
-        char buf[8192];
-        size_t n;
-        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) src.append(buf, n);
-        fclose(f);
-        if (src.find("GetLinearizedDepth") != std::string::npos ||
-            src.find("GetDepth(") != std::string::npos) {
-            g_depth_effects.insert(stem);
-            LOGI("depth effect hidden from UI: %s", stem.c_str());
+    struct stat st;
+    if (stat(shaders_root.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return;
+    std::vector<std::string> dirs;
+    dirs.push_back(shaders_root);
+    while (!dirs.empty()) {
+        std::string dir = std::move(dirs.back());
+        dirs.pop_back();
+        DIR *d = opendir(dir.c_str());
+        if (d == nullptr) continue;
+        struct dirent *ent;
+        while ((ent = readdir(d)) != nullptr) {
+            const char *name = ent->d_name;
+            if (name[0] == '.' && (name[1] == '\0' ||
+                                   (name[1] == '.' && name[2] == '\0')))
+                continue;
+            std::string path = dir + '/' + name;
+            if (ent->d_type == DT_DIR) {
+                dirs.push_back(std::move(path));
+                continue;
+            }
+            if (ent->d_type != DT_REG) {
+                /* Symlink or a filesystem that does not report the
+                 * type: resolve it like is_regular_file() would. */
+                if (ent->d_type != DT_LNK && ent->d_type != DT_UNKNOWN)
+                    continue;
+                struct stat fst;
+                if (stat(path.c_str(), &fst) != 0) continue;
+                if (S_ISDIR(fst.st_mode)) {
+                    dirs.push_back(std::move(path));
+                    continue;
+                }
+                if (!S_ISREG(fst.st_mode)) continue;
+            }
+            const char *dot = strrchr(name, '.');
+            if (dot == nullptr || dot == name || strcmp(dot, ".fx") != 0)
+                continue;
+            std::string stem(name, (size_t)(dot - name));
+            if (stem == "SMAA" || stem == "Deband") continue;
+            FILE *f = fopen(path.c_str(), "rb");
+            if (f == nullptr) continue;
+            std::string src;
+            char buf[8192];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), f)) > 0) src.append(buf, n);
+            fclose(f);
+            if (src.find("GetLinearizedDepth") != std::string::npos ||
+                src.find("GetDepth(") != std::string::npos) {
+                g_depth_effects.insert(stem);
+                LOGI("depth effect hidden from UI: %s", stem.c_str());
+            }
         }
+        closedir(d);
     }
     LOGI("depth scan: %zu depth-dependent effect(s) in %s",
-         g_depth_effects.size(), shaders_root.string().c_str());
+         g_depth_effects.size(), shaders_root.c_str());
 }
 
 /* Write ReShade.ini (only when missing) so the runtime finds the
@@ -427,7 +470,7 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
     /* The runtime reads its config (and preset) at construction. */
     g_reshade_base_path = root;
     const fs::path config = ensure_config(root);
-    scan_depth_effects(root / "Shaders");
+    scan_depth_effects(g_shaders_dir + "/Shaders");
 
     g_sc = new reshade::vulkan::object_data<VK_OBJECT_TYPE_SWAPCHAIN_KHR>(
         g_device, sc, *ci, nullptr);
