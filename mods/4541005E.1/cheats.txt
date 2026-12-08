@@ -1,0 +1,36 @@
+# Medal of Honor: European Assault (Xbox) — Title ID 4541005E, cert version 1.
+# Endereços extraídos dos trainers da cena, desmontados (não inventados):
+# - "Medal of Honor European Assault [plus3.etm" (ThuG4LifE/Xored) e
+#   "Medal of Honor - European Assault.etm" (TDC00769, "MOH EURO"):
+#   os dois confirmam o mesmo endereço para munição infinita.
+# - Os trainers conferem a build do XBE em 0x10114 (0x42826A82); os cheats
+#   abaixo repetem essa conferência com if32.
+# - "Inf Health" e "Inf Adrenaline" do trainer +3 usam hooks de código
+#   (escrevem num objeto via registrador) e não podem ser escritos como
+#   endereço fixo — não incluídos.
+# Os patches são NOPs no código do jogo: aplicam ao ligar e valem até
+# reiniciar o jogo (desligar não restaura os bytes originais).
+
+[Munição infinita]
+note: Munição infinita. Aplica ao ligar e vale até reiniciar o jogo.
+once
+if32 0x00010114 == 0x42826A82
+w32 0x00189C94 0x90909090
+w16 0x00189C98 0x9090
+w8 0x00189C9A 0x90
+end
+
+[Kits médicos infinitos]
+note: Kits médicos infinitos. Aplica ao ligar e vale até reiniciar o jogo.
+once
+if32 0x00010114 == 0x42826A82
+w32 0x0011B563 0x90909090
+w16 0x0011B567 0x9090
+end
+
+[Revives infinitos]
+note: Revives infinitos. Aplica ao ligar e vale até reiniciar o jogo.
+once
+if32 0x00010114 == 0x42826A82
+w16 0x00128E1D 0x9090
+end

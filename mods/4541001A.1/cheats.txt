@@ -1,0 +1,24 @@
+# Medal of Honor: Frontline (Xbox) — Title ID 4541001A, cert version 1.
+# Endereços extraídos dos trainers da cena, desmontados (não inventados):
+# - PAL (build 0x3DA6AF4D): "Medal Of Honor Frontline [plus1].etm"
+#   (Kranmer, "Ammo Trainer Created By Kranmer") — NOPs em 0x00098F49.
+# - NTSC (build 0x3D9EC519): "Medal of Honor - Frontline (p1).etm"
+#   (Biggieandmoe) — NOPs em 0x00098EB9.
+# Os trainers conferem a build do XBE em 0x10114; o cheat abaixo repete
+# essa conferência com if32 e aplica o endereço certo para cada build.
+# O patch é um NOP no código do jogo: aplica ao ligar e vale até
+# reiniciar o jogo (desligar não restaura os bytes originais).
+
+[Munição infinita]
+note: Munição infinita (PAL e NTSC). Aplica ao ligar e vale até reiniciar o jogo.
+once
+if32 0x00010114 == 0x3DA6AF4D
+w32 0x00098F49 0x90909090
+w16 0x00098F4D 0x9090
+w8 0x00098F4F 0x90
+end
+if32 0x00010114 == 0x3D9EC519
+w32 0x00098EB9 0x90909090
+w16 0x00098EBD 0x9090
+w8 0x00098EBF 0x90
+end
