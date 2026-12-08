@@ -17,16 +17,22 @@
  */
 #include "native/reshade_hakux.h"
 
-#include "native/app/app.h"
-#include "hw/xbox/hle/host.h"
-#include "hw/xbox/hle/vk/vkdev.h"
-
+/* The ReShade headers MUST come before any HakuX header that pulls in
+ * volk / the system Vulkan header: glad/vulkan.h refuses to be included
+ * after <vulkan/vulkan.h> was already seen (#error "header already
+ * included"). The other way round works: glad defines VULKAN_H_ and
+ * VULKAN_CORE_H_ itself, so the system header becomes a no-op when
+ * volk.h includes it later, and volk then uses glad's identical types. */
 #include "runtime.hpp"
 #include "vulkan/vulkan_impl_device.hpp"
 #include "vulkan/vulkan_impl_swapchain.hpp"
 #include "vulkan/vulkan_impl_command_queue.hpp"
 #include "reshade_api.hpp"
 #include "glad/vulkan.h"
+
+#include "native/app/app.h"
+#include "hw/xbox/hle/host.h"
+#include "hw/xbox/hle/vk/vkdev.h"
 
 #include <android/log.h>
 #include <jni.h>
@@ -67,11 +73,32 @@ bool g_runtime_failed = false; /* set when creation/init fails: do not retry eve
 std::string g_shaders_dir; /* filesDir/reshade-shaders, from HAKUX_RESHADE_DIR */
 std::unordered_set<std::string> g_depth_effects; /* effect name stems that need depth */
 
-void *reshade_loader(const char *name)
+static GLADapiproc reshade_loader(const char *name)
 {
     auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(hle_host_vk_loader());
     if (gipa == nullptr) return nullptr;
-    return reinterpret_cast<void *>(gipa(g_hvk.inst, name));
+    return reinterpret_cast<GLADapiproc>(gipa(g_hvk.inst, name));
+}
+
+/* The queue family properties (the command_queue_impl needs them:
+ * queue flags pick the immediate command list kind). vkGetPhysical-
+ * DeviceQueueFamilyProperties is an instance-level entry point, so it
+ * is not in the device table (g_hvk.t): resolve it through the
+ * driver's vkGetInstanceProcAddr instead. */
+static bool get_queue_family_props(VkQueueFamilyProperties *out)
+{
+    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(hle_host_vk_loader());
+    if (gipa == nullptr) return false;
+    auto fn = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+        gipa(g_hvk.inst, "vkGetPhysicalDeviceQueueFamilyProperties"));
+    if (fn == nullptr) return false;
+    uint32_t count = 0;
+    fn(g_hvk.phys, &count, nullptr);
+    if (g_hvk.qfam >= count) return false;
+    std::vector<VkQueueFamilyProperties> props(count);
+    fn(g_hvk.phys, &count, props.data());
+    *out = props[g_hvk.qfam];
+    return true;
 }
 
 bool ensure_device(void)
@@ -88,18 +115,15 @@ bool ensure_device(void)
         g_hvk.dev, g_hvk.phys, g_hvk.inst, ctx, g_hvk.enabled_features,
         VK_API_VERSION_1_3);
 
-    uint32_t qfam_count = 0;
-    g_hvk.t.vkGetPhysicalDeviceQueueFamilyProperties(g_hvk.phys, &qfam_count, nullptr);
-    std::vector<VkQueueFamilyProperties> qfams(qfam_count);
-    g_hvk.t.vkGetPhysicalDeviceQueueFamilyProperties(g_hvk.phys, &qfam_count, qfams.data());
-    if (g_hvk.qfam >= qfam_count) {
-        LOGE("queue family %u out of range (%u)", g_hvk.qfam, qfam_count);
+    VkQueueFamilyProperties qfam_props = {};
+    if (!get_queue_family_props(&qfam_props)) {
+        LOGE("could not read queue family %u properties", g_hvk.qfam);
         delete g_device;
         g_device = nullptr;
         return false;
     }
     g_queue = new reshade::vulkan::command_queue_impl(
-        g_device, g_hvk.qfam, qfams[g_hvk.qfam], g_hvk.queue);
+        g_device, g_hvk.qfam, qfam_props, g_hvk.queue);
     LOGI("device/queue impls created (queue family %u)", g_hvk.qfam);
     return true;
 }
@@ -186,8 +210,12 @@ bool any_technique_enabled_locked(void)
 {
     if (g_runtime == nullptr || g_runtime->is_loading()) return false;
     bool any = false;
-    g_runtime->enumerate_techniques(nullptr, [&any](reshade::api::effect_runtime *rt,
-                                                    reshade::api::effect_technique tech) {
+    /* The template overloads (2-arg enumerate_*, scalar set_uniform_*)
+     * live on api::effect_runtime; the concrete runtime class hides
+     * them with its virtual overrides, so call through the base. */
+    reshade::api::effect_runtime *rt = g_runtime;
+    rt->enumerate_techniques(nullptr, [&any](reshade::api::effect_runtime *rt,
+                                             reshade::api::effect_technique tech) {
         if (rt->get_technique_state(tech)) any = true;
     });
     return any;
@@ -372,7 +400,10 @@ char *reshade_hakux_list_json(void)
     std::vector<Effect> effects;
 
     if (!loading) {
-        g_runtime->enumerate_techniques(nullptr,
+        /* See any_technique_enabled_locked: call the template overloads
+         * through the base interface (the concrete class hides them). */
+        reshade::api::effect_runtime *rt_api = g_runtime;
+        rt_api->enumerate_techniques(nullptr,
             [&](reshade::api::effect_runtime *rt, reshade::api::effect_technique tech) {
                 char effect_name[256] = {};
                 rt->get_technique_effect_name(tech, effect_name);
@@ -492,7 +523,8 @@ void reshade_hakux_set_uniform(const char *effect_file,
         LOGW("uniform not found: %s / %s", effect_file, variable);
         return;
     }
-    g_runtime->set_uniform_value_float(var, value);
+    /* The concrete runtime's override has no default for array_index. */
+    g_runtime->set_uniform_value_float(var, &value, 1, 0);
     /* No preset save here: sliders call this on every drag step. The
      * UI saves once when the drag ends (reshade_hakux_save_preset). */
     nc_present_note_reshade_change();
@@ -509,7 +541,9 @@ void reshade_hakux_reset(void)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_runtime == nullptr || g_runtime->is_loading()) return;
-    g_runtime->enumerate_techniques(nullptr,
+    /* See any_technique_enabled_locked: template overloads need the base. */
+    reshade::api::effect_runtime *rt_api = g_runtime;
+    rt_api->enumerate_techniques(nullptr,
         [](reshade::api::effect_runtime *rt, reshade::api::effect_technique tech) {
             rt->set_technique_state(tech, false);
             char effect_name[256] = {};
