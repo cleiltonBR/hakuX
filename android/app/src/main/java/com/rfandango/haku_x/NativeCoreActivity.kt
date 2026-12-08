@@ -3552,18 +3552,26 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
      * until depth is wired). retryCreate() re-attempts the runtime
      * creation from the last swapchain; reloadEffects() recompiles all
      * effects from the search paths. */
+    @JvmStatic
     external fun nativeReshadeList(): String?
+    @JvmStatic
     external fun nativeReshadeRetryCreate(): Boolean
+    @JvmStatic
     external fun nativeReshadeReloadEffects(): Boolean
+    @JvmStatic
     external fun nativeReshadeSetTechnique(effectFile: String, technique: String, enabled: Boolean)
+    @JvmStatic
     external fun nativeReshadeSetUniform(effectFile: String, variable: String, value: Float)
+    @JvmStatic
     external fun nativeReshadeSavePreset()
+    @JvmStatic
     external fun nativeReshadeReset()
 
     /** NIS GPU state: ready, enabled, executed, reason, input/output dimensions, final path. */
     @JvmStatic
     external fun nativeGetNisStatus(): IntArray?
 
+    @JvmStatic
     external fun nativeSetRenderScale2(scale2: Int)
 
     /** The emulation paused (onPause) or resumed (onResume). */
