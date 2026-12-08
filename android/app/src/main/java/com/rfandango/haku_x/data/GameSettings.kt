@@ -21,6 +21,14 @@ enum class GameSetting(val key: String) {
   CAS_SHARPNESS("cas_sharpness"),
   NIS("nis"),
   NIS_SHARPNESS("nis_sharpness"),
+  POSTFX("postfx"),
+  POSTFX_BLOOM("postfx_bloom"),
+  POSTFX_BLOOM_STRENGTH("postfx_bloom_strength"),
+  POSTFX_VIBRANCE("postfx_vibrance"),
+  POSTFX_VIBRANCE_STRENGTH("postfx_vibrance_strength"),
+  POSTFX_COLOR("postfx_color"),
+  POSTFX_SATURATION("postfx_saturation"),
+  POSTFX_VIGNETTE("postfx_vignette"),
   LANGUAGE("language"),
   SCREEN_FORMAT("screen_format"),
   VIDEO_480P("480p"),
@@ -117,6 +125,17 @@ class RunSettings(private val app: AppPrefs, private val game: GameOverrides?) {
   val casSharpness get() = game?.get(GameSetting.CAS_SHARPNESS)?.toFloatOrNull()?.coerceIn(0.0f, 2.0f) ?: app.casSharpness
   val nis get() = bool(GameSetting.NIS, app.nis)
   val nisSharpness get() = game?.get(GameSetting.NIS_SHARPNESS)?.toFloatOrNull()?.coerceIn(0.0f, 1.0f) ?: app.nisSharpness
+  val postfxEnabled get() = bool(GameSetting.POSTFX, app.postfxEnabled)
+  val postfxBloom get() = bool(GameSetting.POSTFX_BLOOM, app.postfxBloom)
+  val postfxBloomThreshold get() = app.postfxBloomThreshold
+  val postfxBloomStrength get() = game?.get(GameSetting.POSTFX_BLOOM_STRENGTH)?.toFloatOrNull()?.coerceIn(0.0f, 2.0f) ?: app.postfxBloomStrength
+  val postfxVibrance get() = bool(GameSetting.POSTFX_VIBRANCE, app.postfxVibrance)
+  val postfxVibranceStrength get() = game?.get(GameSetting.POSTFX_VIBRANCE_STRENGTH)?.toFloatOrNull()?.coerceIn(0.0f, 2.0f) ?: app.postfxVibranceStrength
+  val postfxColor get() = bool(GameSetting.POSTFX_COLOR, app.postfxColor)
+  val postfxSaturation get() = game?.get(GameSetting.POSTFX_SATURATION)?.toFloatOrNull()?.coerceIn(0.0f, 2.0f) ?: app.postfxSaturation
+  val postfxContrast get() = app.postfxContrast
+  val postfxTemperature get() = app.postfxTemperature
+  val postfxVignette get() = game?.get(GameSetting.POSTFX_VIGNETTE)?.toFloatOrNull()?.coerceIn(0.0f, 1.0f) ?: app.postfxVignette
   val language get() = text(GameSetting.LANGUAGE, app.language)
   val screenFormat get() = text(GameSetting.SCREEN_FORMAT, app.screenFormat)
   val video480p get() = bool(GameSetting.VIDEO_480P, app.video480p)

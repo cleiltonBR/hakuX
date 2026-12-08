@@ -41,6 +41,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.RelativeLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -429,6 +430,20 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     args += "cas_sharpness=${settings.casSharpness}"
     args += "nis=${if (settings.nis) 1 else 0}"
     args += "nis_sharpness=${settings.nisSharpness}"
+    /* ReShade-style post-processing (color-only): the effects run in the
+     * present stage; the shader packs are installed by the app itself
+     * (ReshadeShaders.kt), the user never picks a file. */
+    args += "postfx_enabled=${if (settings.postfxEnabled) 1 else 0}"
+    args += "postfx_bloom=${if (settings.postfxBloom) 1 else 0}"
+    args += "postfx_bloom_threshold=${settings.postfxBloomThreshold}"
+    args += "postfx_bloom_strength=${settings.postfxBloomStrength}"
+    args += "postfx_vibrance=${if (settings.postfxVibrance) 1 else 0}"
+    args += "postfx_vibrance_strength=${settings.postfxVibranceStrength}"
+    args += "postfx_color=${if (settings.postfxColor) 1 else 0}"
+    args += "postfx_saturation=${settings.postfxSaturation}"
+    args += "postfx_contrast=${settings.postfxContrast}"
+    args += "postfx_temperature=${settings.postfxTemperature}"
+    args += "postfx_vignette=${settings.postfxVignette}"
     /* LSFG shader resources are read from the user's private app-storage copy.
      * The DLL itself is never loaded as executable code. */
     val lsfgPrefs = AppPrefs(this)
@@ -2016,7 +2031,21 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       nativeSetUpscale(modes.indexOf(prefs.upscaleFilter).coerceAtLeast(0))
       nativeSetCas(prefs.cas, prefs.casSharpness)
       nativeSetNis(prefs.nis, prefs.nisSharpness)
+      nativeSetPostFx(
+        prefs.postfxEnabled, prefs.postfxBloom, prefs.postfxBloomThreshold, prefs.postfxBloomStrength,
+        prefs.postfxVibrance, prefs.postfxVibranceStrength,
+        prefs.postfxColor, prefs.postfxSaturation, prefs.postfxContrast, prefs.postfxTemperature, prefs.postfxVignette,
+      )
     }
+
+    // --- ReShade shader download (ReshadeShaders.kt) ---
+    // The download runs on a background thread and outlives the menu: its
+    // progress views are kept here while the postfx submenu is showing, and
+    // postfxRows is built after showSubmenu (it calls showSubmenuRef), so
+    // the submenu reaches it through this reference, like showSubmenuRef.
+    var postfxStatusView: TextView? = null
+    var postfxProgressView: ProgressBar? = null
+    lateinit var postfxRowsRef: (LinearLayout) -> Unit
 
     // --- the two panels ---
     // Translucent like the reference image: the dark background lets the
@@ -2408,6 +2437,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         add(MenuEntry("players", MenuIconKind.GEAR_PLUS, getString(R.string.overlay_menu_controllers), "Configurar jogadores conectados"))
         add(MenuEntry("overlay", MenuIconKind.INFO, "Informações na tela", "FPS, RAM, FSR, NIS, CAS e GPU"))
         add(MenuEntry("graphics", MenuIconKind.MONITOR, "Imagem e gráficos", "FSR 1.0, CAS, NIS, resolução e filtros"))
+        add(MenuEntry("postfx", MenuIconKind.SPARKLE, "Pós-processamento", "ReShade: bloom, vibrância, cor e vinheta"))
         add(MenuEntry("lsfg", MenuIconKind.TEXT_LSFG, "LSFG • Geração de quadros", "Multiplicador, desempenho e Flow Scale"))
         if (nativeStatesAvailable()) {
           add(MenuEntry("save", MenuIconKind.DOWNLOAD, getString(R.string.overlay_menu_save_state), "Salvar o progresso em um slot"))
@@ -2431,7 +2461,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     lateinit var showSubmenuRef: (String) -> Unit
     fun onMenuEntry(entry: MenuEntry) {
       when (entry.id) {
-        "graphics", "lsfg", "overlay" -> showSubmenuRef(entry.id)
+        "graphics", "lsfg", "overlay", "postfx" -> showSubmenuRef(entry.id)
         "showControls" -> {
           val on = !(controlsShown ?: !hasGamepad())
           controlsShown = on
@@ -2476,9 +2506,253 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
           overlayRows(rightContent)
           rightFooter.visibility = View.GONE
         }
+        "postfx" -> {
+          rightIcon.kind = MenuIconKind.SPARKLE
+          rightTitle.text = "Pós-processamento"
+          postfxRowsRef(rightContent)
+          rightFooter.visibility = View.VISIBLE
+        }
       }
     }
     showSubmenuRef = ::showSubmenu
+
+    // --- ReShade post-processing submenu (right panel) ---
+    // The official shader packs download automatically on first opening
+    // (ReshadeShaders.kt): no file or folder picker, ever. While the
+    // download runs, the status and progress update in place; when it
+    // finishes, the submenu rebuilds (effects, or the error + retry).
+    fun refreshPostfxDownloadUi() {
+      if (selectedId != "postfx" || dialog?.isShowing != true) return
+      postfxStatusView?.text = ReshadeShaders.progressText()
+      postfxProgressView?.let { bar ->
+        if (ReshadeShaders.totalMB > 0) {
+          bar.isIndeterminate = false
+          bar.max = 100
+          bar.progress = ((ReshadeShaders.downloadedMB / ReshadeShaders.totalMB) * 100).toInt().coerceIn(0, 100)
+        } else {
+          bar.isIndeterminate = true
+        }
+      }
+      if (ReshadeShaders.state == ReshadeShaders.State.INSTALLED ||
+          ReshadeShaders.state == ReshadeShaders.State.FAILED) {
+        showSubmenuRef("postfx")
+      }
+    }
+    fun startReshadeDownload() {
+      ReshadeShaders.install(
+        this,
+        onUpdate = { runOnUiThread { refreshPostfxDownloadUi() } },
+        onDone = { runOnUiThread { refreshPostfxDownloadUi() } },
+      )
+    }
+    fun postfxRows(container: LinearLayout) {
+      if (!ReshadeShaders.isInstalled(this)) {
+        addQuickRow(container, TextView(this).apply {
+          text = "Na primeira vez, os shaders do ReShade são baixados automaticamente e instalados no armazenamento do app — não é preciso escolher nenhum arquivo."
+          setTextColor(Color.rgb(184, 232, 184))
+          textSize = 14f
+          setPadding(dp(4), dp(6), dp(4), dp(6))
+        })
+        val statusView = TextView(this).apply {
+          text = ReshadeShaders.progressText()
+          setTextColor(Color.rgb(155, 230, 154))
+          textSize = 14f
+          typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+          setPadding(dp(4), dp(6), dp(4), dp(6))
+        }
+        addQuickRow(container, statusView)
+        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+          layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(4)
+            rightMargin = dp(4)
+            topMargin = dp(4)
+            bottomMargin = dp(4)
+          }
+        }
+        addQuickRow(container, progress)
+        postfxStatusView = statusView
+        postfxProgressView = progress
+        if (ReshadeShaders.state == ReshadeShaders.State.FAILED) {
+          val retry = footerButton("Tentar novamente", MenuIconKind.CHECK, true)
+          retry.setOnClickListener { startReshadeDownload() }
+          addQuickRow(container, retry)
+        } else if (ReshadeShaders.state != ReshadeShaders.State.DOWNLOADING) {
+          startReshadeDownload()
+        }
+        return
+      }
+      // Installed: the curated color-only effects, toggle then adjust (the
+      // same pattern as NIS/CAS). They apply live; the master switch
+      // rebuilds the submenu so the rows enable/disable at once.
+      lateinit var bloomThresholdRow: SliderRow
+      lateinit var bloomStrengthRow: SliderRow
+      lateinit var vibranceStrengthRow: SliderRow
+      lateinit var saturationRow: SliderRow
+      lateinit var contrastRow: SliderRow
+      lateinit var temperatureRow: SliderRow
+      lateinit var vignetteRow: SliderRow
+      fun setEffectRowsEnabled() {
+        val on = prefs.postfxEnabled
+        bloomThresholdRow.setEnabled(on && prefs.postfxBloom)
+        bloomStrengthRow.setEnabled(on && prefs.postfxBloom)
+        vibranceStrengthRow.setEnabled(on && prefs.postfxVibrance)
+        saturationRow.setEnabled(on && prefs.postfxColor)
+        contrastRow.setEnabled(on && prefs.postfxColor)
+        temperatureRow.setEnabled(on && prefs.postfxColor)
+        vignetteRow.setEnabled(on && prefs.postfxColor)
+      }
+      addQuickRow(container, quickSwitch(
+        "ReShade",
+        prefs.postfxEnabled,
+      ) { on ->
+        prefs.postfxEnabled = on
+        refreshGraphics()
+        showSubmenuRef("postfx")
+      }.view)
+      addQuickRow(container, quickSwitch(
+        "Bloom",
+        prefs.postfxBloom,
+      ) { on ->
+        prefs.postfxBloom = on
+        refreshGraphics()
+        setEffectRowsEnabled()
+      }.view)
+      bloomThresholdRow = makeSliderRow(
+        title = "Limiar do bloom",
+        initial = (prefs.postfxBloomThreshold * 100f).toInt().coerceIn(0, 100),
+        max = 100,
+        valueLabel = { "$it%" },
+        startLabel = "0%",
+        endLabel = "100%",
+        enabled = prefs.postfxEnabled && prefs.postfxBloom,
+        onValueChange = {
+          prefs.postfxBloomThreshold = it / 100f
+          refreshGraphics()
+        },
+        onDragStart = { setMenuDimmed(true, bloomThresholdRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, bloomThresholdRow.view)
+      bloomStrengthRow = makeSliderRow(
+        title = "Intensidade do bloom",
+        initial = (prefs.postfxBloomStrength * 10f).toInt().coerceIn(0, 20),
+        max = 20,
+        valueLabel = { "%.1f".format(java.util.Locale.US, it / 10f) },
+        startLabel = "0,0",
+        endLabel = "2,0",
+        enabled = prefs.postfxEnabled && prefs.postfxBloom,
+        onValueChange = {
+          prefs.postfxBloomStrength = it / 10f
+          refreshGraphics()
+        },
+        onDragStart = { setMenuDimmed(true, bloomStrengthRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, bloomStrengthRow.view)
+      addQuickRow(container, quickSwitch(
+        "Vibrância",
+        prefs.postfxVibrance,
+      ) { on ->
+        prefs.postfxVibrance = on
+        refreshGraphics()
+        setEffectRowsEnabled()
+      }.view)
+      vibranceStrengthRow = makeSliderRow(
+        title = "Intensidade da vibrância",
+        initial = (prefs.postfxVibranceStrength * 10f).toInt().coerceIn(0, 20),
+        max = 20,
+        valueLabel = { "%.1f".format(java.util.Locale.US, it / 10f) },
+        startLabel = "0,0",
+        endLabel = "2,0",
+        enabled = prefs.postfxEnabled && prefs.postfxVibrance,
+        onValueChange = {
+          prefs.postfxVibranceStrength = it / 10f
+          refreshGraphics()
+        },
+        onDragStart = { setMenuDimmed(true, vibranceStrengthRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, vibranceStrengthRow.view)
+      addQuickRow(container, quickSwitch(
+        "Correção de cor",
+        prefs.postfxColor,
+      ) { on ->
+        prefs.postfxColor = on
+        refreshGraphics()
+        setEffectRowsEnabled()
+      }.view)
+      saturationRow = makeSliderRow(
+        title = "Saturação",
+        initial = (prefs.postfxSaturation * 10f).toInt().coerceIn(0, 20),
+        max = 20,
+        valueLabel = { "%.1f".format(java.util.Locale.US, it / 10f) },
+        startLabel = "0,0",
+        endLabel = "2,0",
+        enabled = prefs.postfxEnabled && prefs.postfxColor,
+        onValueChange = {
+          prefs.postfxSaturation = it / 10f
+          refreshGraphics()
+        },
+        onDragStart = { setMenuDimmed(true, saturationRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, saturationRow.view)
+      contrastRow = makeSliderRow(
+        title = "Contraste",
+        initial = (prefs.postfxContrast * 10f).toInt().coerceIn(0, 20),
+        max = 20,
+        valueLabel = { "%.1f".format(java.util.Locale.US, it / 10f) },
+        startLabel = "0,0",
+        endLabel = "2,0",
+        enabled = prefs.postfxEnabled && prefs.postfxColor,
+        onValueChange = {
+          prefs.postfxContrast = it / 10f
+          refreshGraphics()
+        },
+        onDragStart = { setMenuDimmed(true, contrastRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, contrastRow.view)
+      temperatureRow = makeSliderRow(
+        title = "Temperatura",
+        initial = ((prefs.postfxTemperature + 1.0f) * 10f).toInt().coerceIn(0, 20),
+        max = 20,
+        valueLabel = { "%.1f".format(java.util.Locale.US, (it - 10) / 10f) },
+        startLabel = "-1,0",
+        endLabel = "+1,0",
+        enabled = prefs.postfxEnabled && prefs.postfxColor,
+        onValueChange = {
+          prefs.postfxTemperature = (it - 10) / 10f
+          refreshGraphics()
+        },
+        onDragStart = { setMenuDimmed(true, temperatureRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, temperatureRow.view)
+      vignetteRow = makeSliderRow(
+        title = "Vinheta",
+        initial = (prefs.postfxVignette * 10f).toInt().coerceIn(0, 10),
+        max = 10,
+        valueLabel = { "%.1f".format(java.util.Locale.US, it / 10f) },
+        startLabel = "0,0",
+        endLabel = "1,0",
+        enabled = prefs.postfxEnabled && prefs.postfxColor,
+        onValueChange = {
+          prefs.postfxVignette = it / 10f
+          refreshGraphics()
+        },
+        onDragStart = { setMenuDimmed(true, vignetteRow.view) },
+        onDragEnd = { setMenuDimmed(false, null) },
+      )
+      addQuickRow(container, vignetteRow.view)
+      addQuickRow(container, TextView(this).apply {
+        text = "Efeitos de cor do ReShade. SMAA e efeitos de profundidade ainda não estão nesta versão."
+        setTextColor(Color.rgb(184, 232, 184))
+        textSize = 13f
+        setPadding(dp(4), dp(10), dp(4), dp(6))
+      })
+    }
+    postfxRowsRef = ::postfxRows
 
     resetButton.setOnClickListener {
       prefs.renderScaleHalfSteps = DEFAULT_SCALE * 2
@@ -2489,8 +2763,19 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       prefs.casSharpness = 1.8f
       prefs.anisotropyEnabled = true
       prefs.anisotropyLevel = 16
+      prefs.postfxEnabled = false
+      prefs.postfxBloom = false
+      prefs.postfxBloomThreshold = 0.75f
+      prefs.postfxBloomStrength = 0.6f
+      prefs.postfxVibrance = false
+      prefs.postfxVibranceStrength = 0.5f
+      prefs.postfxColor = false
+      prefs.postfxSaturation = 1.0f
+      prefs.postfxContrast = 1.0f
+      prefs.postfxTemperature = 0.0f
+      prefs.postfxVignette = 0.0f
       refreshGraphics()
-      showSubmenu("graphics")
+      showSubmenu(selectedId)
     }
     applyButton.setOnClickListener { dismissPanel() }
 
@@ -2924,6 +3209,17 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     const val PREF_UPSCALE = "upscale_filter"
     const val PREF_ANISO = "anisotropy_enabled"
     const val PREF_ANISO_LEVEL = "anisotropy_level"
+    const val PREF_POSTFX = "postfx_enabled"
+    const val PREF_POSTFX_BLOOM = "postfx_bloom"
+    const val PREF_POSTFX_BLOOM_THRESHOLD = "postfx_bloom_threshold"
+    const val PREF_POSTFX_BLOOM_STRENGTH = "postfx_bloom_strength"
+    const val PREF_POSTFX_VIBRANCE = "postfx_vibrance"
+    const val PREF_POSTFX_VIBRANCE_STRENGTH = "postfx_vibrance_strength"
+    const val PREF_POSTFX_COLOR = "postfx_color"
+    const val PREF_POSTFX_SATURATION = "postfx_saturation"
+    const val PREF_POSTFX_CONTRAST = "postfx_contrast"
+    const val PREF_POSTFX_TEMPERATURE = "postfx_temperature"
+    const val PREF_POSTFX_VIGNETTE = "postfx_vignette"
     const val UPSCALE_BILINEAR = "bilinear"
     const val UPSCALE_SGSR = "sgsr"
     const val UPSCALE_FSR = "fsr"
@@ -3011,6 +3307,14 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     /** Change NVIDIA Image Scaling while the game runs (sharpness 0-1). */
     @JvmStatic
     external fun nativeSetNis(enabled: Boolean, sharpness: Float)
+
+    /** Change the ReShade-style post-processing while the game runs. */
+    @JvmStatic
+    external fun nativeSetPostFx(
+      enabled: Boolean, bloom: Boolean, bloomThreshold: Float, bloomStrength: Float,
+      vibrance: Boolean, vibranceStrength: Float,
+      color: Boolean, saturation: Float, contrast: Float, temperature: Float, vignette: Float,
+    )
 
     /** NIS GPU state: ready, enabled, executed, reason, input/output dimensions, final path. */
     @JvmStatic

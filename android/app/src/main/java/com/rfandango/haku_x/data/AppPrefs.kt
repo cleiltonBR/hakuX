@@ -209,6 +209,67 @@ class AppPrefs(context: Context) {
     get() = sp.getFloat(NativeCoreActivity.PREF_NIS_SHARPNESS, 0.5f).coerceIn(0.0f, 1.0f)
     set(value) = sp.edit { putFloat(NativeCoreActivity.PREF_NIS_SHARPNESS, value.coerceIn(0.0f, 1.0f)) }
 
+  /** ReShade-style post-processing (color-only): master switch, read at game start and live in the quick menu. */
+  var postfxEnabled: Boolean
+    get() = sp.getBoolean(NativeCoreActivity.PREF_POSTFX, false)
+    set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_POSTFX, value) }
+
+  /** Bloom (bright-pass + blur + add), one pass. */
+  var postfxBloom: Boolean
+    get() = sp.getBoolean(NativeCoreActivity.PREF_POSTFX_BLOOM, false)
+    set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_POSTFX_BLOOM, value) }
+
+  /** Bloom threshold, 0.0-1.0. */
+  var postfxBloomThreshold: Float
+    get() = sp.getFloat(NativeCoreActivity.PREF_POSTFX_BLOOM_THRESHOLD, 0.75f).coerceIn(0.0f, 1.0f)
+    set(value) = sp.edit { putFloat(NativeCoreActivity.PREF_POSTFX_BLOOM_THRESHOLD, value.coerceIn(0.0f, 1.0f)) }
+
+  /** Bloom strength, 0.0-2.0. */
+  var postfxBloomStrength: Float
+    get() = sp.getFloat(NativeCoreActivity.PREF_POSTFX_BLOOM_STRENGTH, 0.6f).coerceIn(0.0f, 2.0f)
+    set(value) = sp.edit { putFloat(NativeCoreActivity.PREF_POSTFX_BLOOM_STRENGTH, value.coerceIn(0.0f, 2.0f)) }
+
+  /** Vibrance (saturation up where it is low). */
+  var postfxVibrance: Boolean
+    get() = sp.getBoolean(NativeCoreActivity.PREF_POSTFX_VIBRANCE, false)
+    set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_POSTFX_VIBRANCE, value) }
+
+  /** Vibrance strength, 0.0-2.0. */
+  var postfxVibranceStrength: Float
+    get() = sp.getFloat(NativeCoreActivity.PREF_POSTFX_VIBRANCE_STRENGTH, 0.5f).coerceIn(0.0f, 2.0f)
+    set(value) = sp.edit { putFloat(NativeCoreActivity.PREF_POSTFX_VIBRANCE_STRENGTH, value.coerceIn(0.0f, 2.0f)) }
+
+  /** Color grading (saturation, contrast, temperature) + vignette. */
+  var postfxColor: Boolean
+    get() = sp.getBoolean(NativeCoreActivity.PREF_POSTFX_COLOR, false)
+    set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_POSTFX_COLOR, value) }
+
+  /** Saturation, 0.0-2.0 (1.0 = as the game renders it). */
+  var postfxSaturation: Float
+    get() = sp.getFloat(NativeCoreActivity.PREF_POSTFX_SATURATION, 1.0f).coerceIn(0.0f, 2.0f)
+    set(value) = sp.edit { putFloat(NativeCoreActivity.PREF_POSTFX_SATURATION, value.coerceIn(0.0f, 2.0f)) }
+
+  /** Contrast, 0.0-2.0 (1.0 = as the game renders it). */
+  var postfxContrast: Float
+    get() = sp.getFloat(NativeCoreActivity.PREF_POSTFX_CONTRAST, 1.0f).coerceIn(0.0f, 2.0f)
+    set(value) = sp.edit { putFloat(NativeCoreActivity.PREF_POSTFX_CONTRAST, value.coerceIn(0.0f, 2.0f)) }
+
+  /** Temperature, -1.0 (cool) to 1.0 (warm). */
+  var postfxTemperature: Float
+    get() = sp.getFloat(NativeCoreActivity.PREF_POSTFX_TEMPERATURE, 0.0f).coerceIn(-1.0f, 1.0f)
+    set(value) = sp.edit { putFloat(NativeCoreActivity.PREF_POSTFX_TEMPERATURE, value.coerceIn(-1.0f, 1.0f)) }
+
+  /** Vignette (darkened corners), 0.0-1.0. */
+  var postfxVignette: Float
+    get() = sp.getFloat(NativeCoreActivity.PREF_POSTFX_VIGNETTE, 0.0f).coerceIn(0.0f, 1.0f)
+    set(value) = sp.edit { putFloat(NativeCoreActivity.PREF_POSTFX_VIGNETTE, value.coerceIn(0.0f, 1.0f)) }
+
+  /** The official ReShade shader packs were downloaded and installed
+   * (ReshadeShaders.kt): the postfx effects are only offered once they are. */
+  var reshadeShadersInstalled: Boolean
+    get() = sp.getBoolean(KEY_RESHADE_SHADERS_INSTALLED, false)
+    set(value) = sp.edit { putBoolean(KEY_RESHADE_SHADERS_INSTALLED, value) }
+
   /** How a picture smaller than the screen is scaled up: bilinear, SGSR or FSR. */
   var upscaleFilter: String
     get() = sp.getString(NativeCoreActivity.PREF_UPSCALE, NativeCoreActivity.UPSCALE_BILINEAR)
@@ -398,6 +459,7 @@ class AppPrefs(context: Context) {
     private const val KEY_LIBRARY_COVER_SCALE = "library_cover_scale"
     private const val KEY_RENDER_SCALE_HALF = "render_scale_half"
     private const val KEY_LSFG_DLL_PATH = "lsfg_dll_path"
+    private const val KEY_RESHADE_SHADERS_INSTALLED = "reshade_shaders_installed"
     private const val KEY_LSFG_ENABLED = "lsfg_enabled"
     private const val KEY_LSFG_MULTIPLIER = "lsfg_multiplier"
     private const val KEY_LSFG_PERFORMANCE = "lsfg_performance"

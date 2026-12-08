@@ -22,6 +22,31 @@ enum { HLE_UPSCALE_BILINEAR, HLE_UPSCALE_SGSR, HLE_UPSCALE_FSR };
 bool hle_present_unchanged(struct ANativeWindow *win, uint64_t key);
 /* LSFG runtime options shared with the Vulkan frame-generation chain. */
 void hle_present_set_lsfg(int multiplier, bool performance, int flow_scale);
+
+/* ReShade-style post-processing (color-only, no depth): runs in the present
+ * stage after the final filter pass, as a chain of fullscreen passes over a
+ * window-sized intermediate. The official shader collection (ReShade
+ * "Standard effects" + SweetFX + legacy packs) is downloaded and installed
+ * automatically by the app on first use (see ReshadeShaders.kt); v1 runs
+ * native GLSL equivalents of the curated color effects below — the .fx
+ * files themselves are not compiled yet (a real FX compiler is future
+ * work). Depth-buffer effects (MXAO, depth of field) are out of scope: the
+ * depth buffer does not reach the present stage. */
+typedef struct HlePostFx {
+    bool enabled;           /* master switch */
+    bool bloom;             /* bloom: bright-pass + blur + add, one pass */
+    float bloom_threshold;  /* 0..1, default 0.75 */
+    float bloom_strength;   /* 0..2, default 0.6 */
+    float bloom_radius;     /* blur radius in px, default 2 */
+    bool vibrance;          /* vibrance: saturation up where it is low */
+    float vibrance_strength; /* 0..2, default 0.5 */
+    bool color;             /* color grading + vignette */
+    float saturation;       /* 0..2, default 1 */
+    float contrast;         /* 0..2, default 1 */
+    float temperature;      /* -1..1, default 0 (negative = cool, positive = warm) */
+    float vignette;         /* 0..1, default 0 */
+} HlePostFx;
+void hle_present_set_postfx(const HlePostFx *postfx);
 /* Measured rates: real input frames and total successfully presented output frames. */
 void hle_present_lsfg_stats(float *input_fps, float *output_fps);
 

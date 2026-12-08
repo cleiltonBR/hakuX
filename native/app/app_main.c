@@ -181,6 +181,29 @@ EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_NativeCoreActivity_nati
     nc_present_set_nis(enabled != JNI_FALSE, sharpness);
 }
 
+/* ReShade-style post-processing from NativeCoreActivity's gameplay menu
+ * (the whole struct at once; clamping lives in hle_present_set_postfx). */
+EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_NativeCoreActivity_nativeSetPostFx(JNIEnv *env, jclass cls,
+        jboolean enabled, jboolean bloom, jfloat bloom_threshold, jfloat bloom_strength,
+        jboolean vibrance, jfloat vibrance_strength,
+        jboolean color, jfloat saturation, jfloat contrast, jfloat temperature, jfloat vignette)
+{
+    HlePostFx postfx = { 0 };
+    postfx.enabled = enabled != JNI_FALSE;
+    postfx.bloom = bloom != JNI_FALSE;
+    postfx.bloom_threshold = bloom_threshold;
+    postfx.bloom_strength = bloom_strength;
+    postfx.bloom_radius = 2.0f;
+    postfx.vibrance = vibrance != JNI_FALSE;
+    postfx.vibrance_strength = vibrance_strength;
+    postfx.color = color != JNI_FALSE;
+    postfx.saturation = saturation;
+    postfx.contrast = contrast;
+    postfx.temperature = temperature;
+    postfx.vignette = vignette;
+    nc_present_set_postfx(&postfx);
+}
+
 EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_NativeCoreActivity_nativeSetRenderScale(JNIEnv *env, jclass cls, jint scale)
 {
     nc_hle_set_render_scale(scale);
@@ -608,6 +631,9 @@ EXPORT int SDL_main(int argc, char *argv[])
     nc_options_init(&opt);
     bool nis_enabled = false;
     float nis_sharpness = 0.5f;
+    HlePostFx postfx_args = { .bloom_threshold = 0.75f, .bloom_strength = 0.6f, .bloom_radius = 2.0f,
+                              .vibrance_strength = 0.5f, .saturation = 1.0f, .contrast = 1.0f };
+    bool postfx_seen = false;
     const char *lsfg_dll_path = NULL;
     int lsfg_multiplier = 2, lsfg_performance = 1, lsfg_flow_scale = 100;
     for (int i = 3; i < argc; i++) {
@@ -655,6 +681,17 @@ EXPORT int SDL_main(int argc, char *argv[])
         }
         if (!strncmp(argv[i], "nis=", 4)) nis_enabled = atoi(argv[i] + 4) != 0;
         if (!strncmp(argv[i], "nis_sharpness=", 14)) nis_sharpness = strtof(argv[i] + 14, NULL);
+        if (!strncmp(argv[i], "postfx_enabled=", 15)) { postfx_args.enabled = atoi(argv[i] + 15) != 0; postfx_seen = true; }
+        if (!strncmp(argv[i], "postfx_bloom=", 13)) { postfx_args.bloom = atoi(argv[i] + 13) != 0; postfx_seen = true; }
+        if (!strncmp(argv[i], "postfx_bloom_threshold=", 23)) { postfx_args.bloom_threshold = strtof(argv[i] + 23, NULL); postfx_seen = true; }
+        if (!strncmp(argv[i], "postfx_bloom_strength=", 22)) { postfx_args.bloom_strength = strtof(argv[i] + 22, NULL); postfx_seen = true; }
+        if (!strncmp(argv[i], "postfx_vibrance=", 16)) { postfx_args.vibrance = atoi(argv[i] + 16) != 0; postfx_seen = true; }
+        if (!strncmp(argv[i], "postfx_vibrance_strength=", 25)) { postfx_args.vibrance_strength = strtof(argv[i] + 25, NULL); postfx_seen = true; }
+        if (!strncmp(argv[i], "postfx_color=", 13)) { postfx_args.color = atoi(argv[i] + 13) != 0; postfx_seen = true; }
+        if (!strncmp(argv[i], "postfx_saturation=", 18)) { postfx_args.saturation = strtof(argv[i] + 18, NULL); postfx_seen = true; }
+        if (!strncmp(argv[i], "postfx_contrast=", 16)) { postfx_args.contrast = strtof(argv[i] + 16, NULL); postfx_seen = true; }
+        if (!strncmp(argv[i], "postfx_temperature=", 19)) { postfx_args.temperature = strtof(argv[i] + 19, NULL); postfx_seen = true; }
+        if (!strncmp(argv[i], "postfx_vignette=", 16)) { postfx_args.vignette = strtof(argv[i] + 16, NULL); postfx_seen = true; }
 #ifdef CONFIG_VULKAN
         if (!strncmp(argv[i], "lsfg_dll=", 9)) lsfg_dll_path = argv[i] + 9;
         if (!strncmp(argv[i], "lsfg_multiplier=", 16)) lsfg_multiplier = atoi(argv[i] + 16);
@@ -687,6 +724,7 @@ EXPORT int SDL_main(int argc, char *argv[])
         }
     }
     nc_present_set_nis(nis_enabled, nis_sharpness);
+    if (postfx_seen) nc_present_set_postfx(&postfx_args);
     nc_present_set_lsfg(lsfg_dll_path, lsfg_multiplier, lsfg_performance != 0, lsfg_flow_scale);
     nc_options_apply(&opt);
     nc_present_set_widescreen(opt.video >= 0 && (opt.video & NC_VIDEO_WIDESCREEN));

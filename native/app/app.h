@@ -8,6 +8,7 @@
 #define NATIVE_APP_APP_H
 
 #include "native/core/nc.h"
+#include "hw/xbox/hle/vk/swapchain.h"   /* HlePostFx, for nc_present_set_postfx */
 
 struct ANativeWindow;
 
@@ -36,6 +37,9 @@ void nc_present_set_cas(bool on);
 void nc_present_set_cas_sharpness(float intensity);
 /* NVIDIA Image Scaling: independent toggle and SDK sharpness, 0-100%. */
 void nc_present_set_nis(bool on, float sharpness);
+/* ReShade-style post-processing (swapchain.h HlePostFx): the whole struct
+ * at once, from the quick menu's JNI setter and the postfx_*= launch args. */
+void nc_present_set_postfx(const HlePostFx *postfx);
 /* Lossless Scaling shader resources and generation tuning, loaded once Vulkan is ready. */
 void nc_present_set_lsfg(const char *path, int multiplier, bool performance, int flow_scale);
 /* Frames the title presented per second over the last half second, their

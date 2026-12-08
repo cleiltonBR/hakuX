@@ -27,6 +27,8 @@ static bool g_fxaa;
 static int g_upscale = NC_UPSCALE_BILINEAR;
 static bool g_cas;
 static float g_cas_sharpness = 0.2f;
+static HlePostFx g_postfx;      /* ReShade-style post-processing (swapchain.h) */
+static _Atomic uint32_t g_postfx_gen; /* ++ on every postfx setter call: forces a redraw */
 static _Atomic bool g_nis;
 static _Atomic float g_nis_sharpness = 0.5f;
 static char *g_lsfg_dll_path;
@@ -90,6 +92,19 @@ void nc_present_set_nis(bool on, float sharpness)
      * the enable flag before reading the associated runtime setting. */
     atomic_store_explicit(&g_nis_sharpness, sharpness, memory_order_relaxed);
     atomic_store_explicit(&g_nis, on, memory_order_release);
+}
+
+/* ReShade-style post-processing: the whole struct at once, from the
+ * quick menu's JNI setter and the postfx_*= launch arguments. Clamping
+ * lives in hle_present_set_postfx. The generation counter goes into the
+ * unchanged-key (bits 48-63): any postfx change redraws even a static
+ * frame, so a slider move shows immediately. */
+void nc_present_set_postfx(const HlePostFx *postfx)
+{
+    if (!postfx) return;
+    g_postfx = *postfx;
+    hle_present_set_postfx(&g_postfx);
+    atomic_fetch_add_explicit(&g_postfx_gen, 1, memory_order_relaxed);
 }
 
 void nc_present_set_lsfg(const char *path, int multiplier, bool performance, int flow_scale)
@@ -252,7 +267,8 @@ bool nc_present_frame(struct ANativeWindow *win)
     const uint64_t key = (uint64_t)fxaa | (uint64_t)upscale << 1 | (uint64_t)g_dbg.average << 4 |
                          (uint64_t)g_widescreen << 5 | (uint64_t)(uint32_t)g_aspect << 8 |
                          (uint64_t)g_cas << 16 | (uint64_t)(uint32_t)(g_cas_sharpness * 1000.0f) << 17 |
-                         (uint64_t)nis << 30 | (uint64_t)(uint32_t)(nis_sharpness * 1000.0f) << 31;
+                         (uint64_t)nis << 30 | (uint64_t)(uint32_t)(nis_sharpness * 1000.0f) << 31 |
+                         (uint64_t)(atomic_load_explicit(&g_postfx_gen, memory_order_relaxed) & 0xFFFF) << 48;
     if (hle_present_unchanged(win, key)) {
         nc_dev_nv2a_display_pickup(now_ns()); /* it looked: the vblank keeps clear of it */
         wait_next_vsync();

@@ -54,8 +54,11 @@
 #define HAKUX_FSR 1
 #endif
 
-/* P_RCAS draws into the window (its format), P_EASU into an RGBA8 image */
-enum { P_BILINEAR, P_AREA, P_SGSR, P_RCAS, P_FXAA, P_EASU, P_COUNT };
+/* P_RCAS draws into the window (its format), P_EASU into an RGBA8 image.
+ * P_PP_COPY is the post chain's final copy into the window (its format);
+ * P_PP_BLOOM, P_PP_VIBRANCE and P_PP_COLOR run over RGBA8 intermediates
+ * like P_FXAA and P_EASU. */
+enum { P_BILINEAR, P_AREA, P_SGSR, P_RCAS, P_PP_COPY, P_FXAA, P_EASU, P_PP_BLOOM, P_PP_VIBRANCE, P_PP_COLOR, P_COUNT };
 
 typedef struct LsfgAlphaImage {
     VkImage image;
@@ -216,6 +219,12 @@ static struct {
     uint32_t fs_w, fs_h;
     uint64_t fs_serial;         /* the frame it holds */
     bool fs_fxaa;               /* ... made from FXAA's image */
+    /* the post chain's intermediate, window-sized RGBA8 (its other half is
+     * fs_img: the chain ping-pongs between the two) */
+    VkImage pp_img;
+    VkDeviceMemory pp_mem;
+    VkImageView pp_view;
+    uint32_t pp_w, pp_h;
     /* the display's gamma ramp */
     uint8_t ramp[3][256];
     uint32_t ramp_gen;
@@ -227,6 +236,12 @@ static struct {
     int lsfg_multiplier, lsfg_flow_scale;
     bool lsfg_performance;
 } g_ps;
+
+/* ReShade-style post-processing (color-only): the chain runs in
+ * hle_present_end after the final filter pass, over the window-sized
+ * intermediates pp_img and fs_img. Settings arrive from native/app/present.c
+ * (launch args and the quick menu's JNI setters). */
+static HlePostFx g_postfx;      /* everything off until the app sets it */
 
 /* Rolling LSFG telemetry counts only successful Vulkan presentation calls.
  * Input is the real frame; generated is each extra frame accepted by present. */
@@ -274,10 +289,30 @@ void hle_present_set_lsfg(int multiplier, bool performance, int flow_scale)
     g_ps.lsfg_flow_scale = flow_scale < 25 ? 25 : flow_scale > 100 ? 100 : flow_scale;
 }
 
+void hle_present_set_postfx(const HlePostFx *postfx)
+{
+    if (!postfx) return;
+    HlePostFx next = *postfx;
+    next.bloom_threshold = next.bloom_threshold < 0.0f ? 0.0f : next.bloom_threshold > 1.0f ? 1.0f : next.bloom_threshold;
+    next.bloom_strength = next.bloom_strength < 0.0f ? 0.0f : next.bloom_strength > 2.0f ? 2.0f : next.bloom_strength;
+    next.bloom_radius = next.bloom_radius < 1.0f ? 1.0f : next.bloom_radius > 8.0f ? 8.0f : next.bloom_radius;
+    next.vibrance_strength = next.vibrance_strength < 0.0f ? 0.0f : next.vibrance_strength > 2.0f ? 2.0f : next.vibrance_strength;
+    next.saturation = next.saturation < 0.0f ? 0.0f : next.saturation > 2.0f ? 2.0f : next.saturation;
+    next.contrast = next.contrast < 0.0f ? 0.0f : next.contrast > 2.0f ? 2.0f : next.contrast;
+    next.temperature = next.temperature < -1.0f ? -1.0f : next.temperature > 1.0f ? 1.0f : next.temperature;
+    next.vignette = next.vignette < 0.0f ? 0.0f : next.vignette > 1.0f ? 1.0f : next.vignette;
+    g_postfx = next;
+}
+
 /* Used by temporal capture before the presenter's helper implementation. */
 static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to,
                     VkPipelineStageFlags2 src, VkAccessFlags2 src_access, VkPipelineStageFlags2 dst,
                     VkAccessFlags2 dst_access);
+/* The post chain (defined with the other targets, below) draws through
+ * these helpers, which are defined further down. */
+static void quad(VkCommandBuffer cb, PsFrame *f, unsigned set, VkPipeline p, VkImageView src,
+                 const float pc[12], uint32_t w, uint32_t h);
+static void rendering(VkCommandBuffer cb, VkImageView v, uint32_t w, uint32_t h, bool clear);
 
 /* Read by the Android debug overlay; each field is independently atomic. */
 /* Create the user's validated SPIR-V modules on this Vulkan device. This is
@@ -2467,6 +2502,60 @@ static const char k_fs_bilinear[] =
     "void main() {\n"
     "  o = ramp(texture(u_tex, v_uv).rgb);\n"
     "}\n";
+/* Post chain: the final filter pass already applied the gamma ramp, so
+ * these take the ramped image as-is (no ramp() here). Bloom is one pass:
+ * bright-pass (above pc.extra.x) blurred with a 3x3 kernel at
+ * pc.extra.z px, added back scaled by pc.extra.y. */
+static const char k_fs_pp_bloom[] =
+    "void main() {\n"
+    "  vec2 ts = 1.0 / vec2(textureSize(u_tex, 0));\n"
+    "  vec3 c = texture(u_tex, v_uv).rgb;\n"
+    "  float thr = pc.extra.x, str = pc.extra.y;\n"
+    "  vec2 r = ts * pc.extra.z;\n"
+    "  vec3 b = vec3(0.0);\n"
+    "  b += 4.0 * max(texture(u_tex, v_uv + vec2(-r.x, -r.y)).rgb - thr, 0.0);\n"
+    "  b += 2.0 * max(texture(u_tex, v_uv + vec2(0.0, -r.y)).rgb - thr, 0.0);\n"
+    "  b += 4.0 * max(texture(u_tex, v_uv + vec2(r.x, -r.y)).rgb - thr, 0.0);\n"
+    "  b += 2.0 * max(texture(u_tex, v_uv + vec2(-r.x, 0.0)).rgb - thr, 0.0);\n"
+    "  b += 4.0 * max(c - thr, 0.0);\n"
+    "  b += 2.0 * max(texture(u_tex, v_uv + vec2(r.x, 0.0)).rgb - thr, 0.0);\n"
+    "  b += 4.0 * max(texture(u_tex, v_uv + vec2(-r.x, r.y)).rgb - thr, 0.0);\n"
+    "  b += 2.0 * max(texture(u_tex, v_uv + vec2(0.0, r.y)).rgb - thr, 0.0);\n"
+    "  b += 4.0 * max(texture(u_tex, v_uv + vec2(r.x, r.y)).rgb - thr, 0.0);\n"
+    "  o = vec4(c + b * str / 28.0, 1.0);\n"
+    "}\n";
+/* Post chain: vibrance (SweetFX Vibrance.fx): raise saturation more where
+ * the pixel is desaturated, less where it already is. pc.extra.x is the
+ * strength (0..2). */
+static const char k_fs_pp_vibrance[] =
+    "void main() {\n"
+    "  vec3 c = texture(u_tex, v_uv).rgb;\n"
+    "  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
+    "  float mx = max(c.r, max(c.g, c.b));\n"
+    "  float mn = min(c.r, min(c.g, c.b));\n"
+    "  float sat = mx > 0.0 ? (mx - mn) / mx : 0.0;\n"
+    "  float amount = pc.extra.x * (1.0 - sat);\n"
+    "  o = vec4(mix(vec3(luma), c, 1.0 + amount), 1.0);\n"
+    "}\n";
+/* Post chain: color grading (saturation, contrast, temperature) and
+ * vignette, all from pc.extra. */
+static const char k_fs_pp_color[] =
+    "void main() {\n"
+    "  vec3 c = texture(u_tex, v_uv).rgb;\n"
+    "  float sat = pc.extra.x, con = pc.extra.y, temp = pc.extra.z, vig = pc.extra.w;\n"
+    "  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
+    "  c = mix(vec3(luma), c, sat);\n"
+    "  c = (c - 0.5) * con + 0.5;\n"
+    "  c *= vec3(1.0 + temp * 0.15, 1.0, 1.0 - temp * 0.15);\n"
+    "  vec2 d = v_uv - 0.5;\n"
+    "  c *= max(1.0 - vig * dot(d, d) * 2.0, 0.0);\n"
+    "  o = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
+    "}\n";
+/* Post chain: plain copy into the window (no ramp: already applied). */
+static const char k_fs_pp_copy[] =
+    "void main() {\n"
+    "  o = vec4(texture(u_tex, v_uv).rgb, 1.0);\n"
+    "}\n";
 /* Down: each window pixel covers extra.xy frame pixels (at most 6 a side
  * counted), each weighted by how much of it it covers: a box filter (on an
  * axis scaled up, 1 pixel wide: the same as bilinear). */
@@ -3150,12 +3239,16 @@ static bool init(void)
     nis_status(0, nis_ready ? 1 : 0);
     g_ps.vs = module(HLE_SHADER_VERTEX, k_vs, "");
     static const char *const body[P_COUNT] = { k_fs_bilinear, k_fs_area, k_fs_sgsr, k_fs_rcas,
-                                                k_fs_fxaa, k_fs_easu };
+                                                k_fs_pp_copy, k_fs_fxaa, k_fs_easu,
+                                                k_fs_pp_bloom, k_fs_pp_vibrance, k_fs_pp_color };
     for (unsigned i = 0; i < P_COUNT; i++) {
         g_ps.fs[i] = module(HLE_SHADER_FRAGMENT, k_fs_head, body[i]);
     }
     g_ps.pipe[P_FXAA] = pipeline(g_ps.fs[P_FXAA], VK_FORMAT_R8G8B8A8_UNORM, "FXAA");
     g_ps.pipe[P_EASU] = pipeline(g_ps.fs[P_EASU], VK_FORMAT_R8G8B8A8_UNORM, "FSR EASU");
+    g_ps.pipe[P_PP_BLOOM] = pipeline(g_ps.fs[P_PP_BLOOM], VK_FORMAT_R8G8B8A8_UNORM, "post bloom");
+    g_ps.pipe[P_PP_VIBRANCE] = pipeline(g_ps.fs[P_PP_VIBRANCE], VK_FORMAT_R8G8B8A8_UNORM, "post vibrance");
+    g_ps.pipe[P_PP_COLOR] = pipeline(g_ps.fs[P_PP_COLOR], VK_FORMAT_R8G8B8A8_UNORM, "post color");
     hle_log("hakuX-hle-back", "present: shader modules (RCAS=%d EASU=%d)",
             g_ps.fs[P_RCAS] != VK_NULL_HANDLE, g_ps.fs[P_EASU] != VK_NULL_HANDLE);
     hle_log("hakuX-hle-back", "present: NIS compute pipeline %s", nis_ready ? "ready (coefficients and compute resources uploaded)" : "unavailable (existing filters retained)");
@@ -3385,7 +3478,7 @@ static bool make_swapchain(uint32_t w, uint32_t h)
             g_ps.lsfg_extra_budget, g_ps.lsfg_multiplier);
     g_ps.stale = false;
     if (fmt.format != g_ps.pipe_fmt) {
-        static const char *const names[P_FXAA] = { "bilinear", "area", "SGSR", "FSR RCAS" };
+        static const char *const names[P_FXAA] = { "bilinear", "area", "SGSR", "FSR RCAS", "post copy" };
         for (unsigned i = 0; i < P_FXAA; i++) {
             if (g_ps.pipe[i]) {
                 T.vkDestroyPipeline(g_hvk.dev, g_ps.pipe[i], NULL);
@@ -3395,10 +3488,10 @@ static bool make_swapchain(uint32_t w, uint32_t h)
         }
         g_ps.pipe_fmt = fmt.format;
         hle_log("hakuX-hle-back",
-                "present: output pipelines format=%d (bilinear=%d area=%d SGSR=%d RCAS=%d)",
+                "present: output pipelines format=%d (bilinear=%d area=%d SGSR=%d RCAS=%d post copy=%d)",
                 fmt.format, g_ps.pipe[P_BILINEAR] != VK_NULL_HANDLE,
                 g_ps.pipe[P_AREA] != VK_NULL_HANDLE, g_ps.pipe[P_SGSR] != VK_NULL_HANDLE,
-                g_ps.pipe[P_RCAS] != VK_NULL_HANDLE);
+                g_ps.pipe[P_RCAS] != VK_NULL_HANDLE, g_ps.pipe[P_PP_COPY] != VK_NULL_HANDLE);
     }
     g_ps.fmt = fmt.format;
     hle_log("hakuX-hle-back", "present: swapchain %ux%u (the window %ux%u, turned %u degrees), %u images, "
@@ -3671,6 +3764,146 @@ static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImage
     VkDependencyInfo di = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
                             .pImageMemoryBarriers = &b };
     T.vkCmdPipelineBarrier2(cb, &di);
+}
+
+/* The post chain's intermediate: window-sized RGBA8, like FSR's EASU
+ * target (fs_img is the chain's other half: it ping-pongs between the
+ * two). */
+static bool pp_target(uint32_t w, uint32_t h)
+{
+    if (g_ps.pp_img && g_ps.pp_w == w && g_ps.pp_h == h) {
+        return true;
+    }
+    if (g_ps.pp_img) {
+        wait_value(g_ps.submitted);
+        if (g_ps.pp_view) T.vkDestroyImageView(g_hvk.dev, g_ps.pp_view, NULL);
+        T.vkDestroyImage(g_hvk.dev, g_ps.pp_img, NULL);
+        if (g_ps.pp_mem) T.vkFreeMemory(g_hvk.dev, g_ps.pp_mem, NULL);
+        g_ps.pp_img = VK_NULL_HANDLE;
+        g_ps.pp_view = VK_NULL_HANDLE;
+        g_ps.pp_mem = VK_NULL_HANDLE;
+    }
+    VkImageCreateInfo ici = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = { w, h, 1 }, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
+    if (T.vkCreateImage(g_hvk.dev, &ici, NULL, &g_ps.pp_img) != VK_SUCCESS) {
+        g_ps.pp_img = VK_NULL_HANDLE;
+        return false;
+    }
+    VkMemoryRequirements mr;
+    T.vkGetImageMemoryRequirements(g_hvk.dev, g_ps.pp_img, &mr);
+    int mt = hle_vk_memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                 .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)mt };
+    VkImageViewCreateInfo vci = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_ps.pp_img,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+    if (mt < 0 || T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &g_ps.pp_mem) != VK_SUCCESS ||
+        T.vkBindImageMemory(g_hvk.dev, g_ps.pp_img, g_ps.pp_mem, 0) != VK_SUCCESS ||
+        T.vkCreateImageView(g_hvk.dev, &vci, NULL, &g_ps.pp_view) != VK_SUCCESS) {
+        hle_log("hakuX-hle-back", "present: no %ux%u post image: post-processing off", w, h);
+        if (g_ps.pp_view) T.vkDestroyImageView(g_hvk.dev, g_ps.pp_view, NULL);
+        if (g_ps.pp_mem) T.vkFreeMemory(g_hvk.dev, g_ps.pp_mem, NULL);
+        T.vkDestroyImage(g_hvk.dev, g_ps.pp_img, NULL);
+        g_ps.pp_img = VK_NULL_HANDLE;
+        g_ps.pp_view = VK_NULL_HANDLE;
+        g_ps.pp_mem = VK_NULL_HANDLE;
+        return false;
+    }
+    g_ps.pp_w = w;
+    g_ps.pp_h = h;
+    return true;
+}
+
+/* The post chain runs when the master switch is on and at least one effect
+ * is on. */
+static bool postfx_active(void)
+{
+    return g_postfx.enabled && (g_postfx.bloom || g_postfx.vibrance || g_postfx.color);
+}
+
+/* One post pass (descriptor set 4): src_view into dst, through pipe, with
+ * extra as the shader's pc.extra. The pass covers the whole window: the
+ * final filter pass already applied the letterbox and the panel rotation,
+ * so the rect is the full window and the rotation is the identity. */
+static void postfx_pass(VkCommandBuffer cb, PsFrame *f, VkPipeline pipe, VkImageView src_view,
+                        VkImage dst_img, VkImageView dst_view, const float extra[4],
+                        uint32_t w, uint32_t h)
+{
+    barrier(cb, dst_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    rendering(cb, dst_view, w, h, true);
+    const float pc[12] = { -1.0f, -1.0f, 1.0f, 1.0f, extra[0], extra[1], extra[2], extra[3],
+                           1.0f, 0.0f, 0.0f, 1.0f };
+    quad(cb, f, 4, pipe, src_view, pc, w, h);
+    T.vkCmdEndRendering(cb);
+    barrier(cb, dst_img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+}
+
+/* The post chain: src_view (pp_img, ramp already applied, SHADER_READ_ONLY)
+ * through the enabled effects, ending with a copy into the window (dst).
+ * Effects ping-pong between pp_img and fs_img; if fs_img cannot be made at
+ * this size there is no second intermediate and the chain copies straight
+ * through with no effects. fs_img held a post intermediate afterwards, not
+ * an FSR EASU output: never let a later frame reuse it as one. */
+static void postfx_run(VkCommandBuffer cb, PsFrame *f, VkImageView src_view, VkImageView dst_view,
+                       VkImage dst, uint32_t w, uint32_t h)
+{
+    VkImage cur_img = g_ps.pp_img;
+    VkImageView cur_view = src_view;
+    if (fsr_target(w, h)) {
+        if (g_postfx.bloom && g_ps.pipe[P_PP_BLOOM]) {
+            const float extra[4] = { g_postfx.bloom_threshold, g_postfx.bloom_strength,
+                                     g_postfx.bloom_radius, 0.0f };
+            VkImage next_img = cur_img == g_ps.pp_img ? g_ps.fs_img : g_ps.pp_img;
+            VkImageView next_view = cur_img == g_ps.pp_img ? g_ps.fs_view : g_ps.pp_view;
+            postfx_pass(cb, f, g_ps.pipe[P_PP_BLOOM], cur_view, next_img, next_view, extra, w, h);
+            cur_img = next_img;
+            cur_view = next_view;
+        }
+        if (g_postfx.vibrance && g_ps.pipe[P_PP_VIBRANCE]) {
+            const float extra[4] = { g_postfx.vibrance_strength, 0.0f, 0.0f, 0.0f };
+            VkImage next_img = cur_img == g_ps.pp_img ? g_ps.fs_img : g_ps.pp_img;
+            VkImageView next_view = cur_img == g_ps.pp_img ? g_ps.fs_view : g_ps.pp_view;
+            postfx_pass(cb, f, g_ps.pipe[P_PP_VIBRANCE], cur_view, next_img, next_view, extra, w, h);
+            cur_img = next_img;
+            cur_view = next_view;
+        }
+        if (g_postfx.color && g_ps.pipe[P_PP_COLOR]) {
+            const float extra[4] = { g_postfx.saturation, g_postfx.contrast,
+                                     g_postfx.temperature, g_postfx.vignette };
+            VkImage next_img = cur_img == g_ps.pp_img ? g_ps.fs_img : g_ps.pp_img;
+            VkImageView next_view = cur_img == g_ps.pp_img ? g_ps.fs_view : g_ps.pp_view;
+            postfx_pass(cb, f, g_ps.pipe[P_PP_COLOR], cur_view, next_img, next_view, extra, w, h);
+            cur_img = next_img;
+            cur_view = next_view;
+        }
+        g_ps.fs_serial = ~(uint64_t)0;
+    }
+    /* Final copy into the window (no ramp: the final filter pass applied
+     * it). A missing copy pipeline leaves the cleared window: black, not a
+     * crash. */
+    barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    rendering(cb, dst_view, w, h, true);
+    if (g_ps.pipe[P_PP_COPY]) {
+        const float pc[12] = { -1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                               1.0f, 0.0f, 0.0f, 1.0f };
+        quad(cb, f, 4, g_ps.pipe[P_PP_COPY], cur_view, pc, w, h);
+    }
+    T.vkCmdEndRendering(cb);
+    barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_NONE, 0);
 }
 
 static bool nis_output_target(uint32_t w, uint32_t h)
@@ -4190,12 +4423,22 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
         pc[4] = exp2f(-cas_sharpness);
     }
     VkImage dst = g_ps.img[g_ps.idx];
-    barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    rendering(cb, g_ps.view[g_ps.idx], iw, ih, true);
+    /* Post chain: the final pass lands in pp_img instead of the window,
+     * then the effects run and copy into the window. */
+    const bool post = g_ps.have && postfx_active() && pp_target(iw, ih);
+    if (post) {
+        barrier(cb, g_ps.pp_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        rendering(cb, g_ps.pp_view, iw, ih, true);
+    } else {
+        barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        rendering(cb, g_ps.view[g_ps.idx], iw, ih, true);
+    }
     if (g_ps.have) {
-        quad(cb, f, 0, g_ps.pipe[p], src, pc, iw, ih);
+        quad(cb, f, post ? 4 : 0, g_ps.pipe[p], src, pc, iw, ih);
         const bool final_rcas = cas && g_ps.pipe[P_RCAS] && p == P_RCAS;
         const bool fsr_rcas = use_fsr && final_rcas;
         nis_status(8, nis_done ? (nis_sharpen_only ? 4 : 3) :
@@ -4207,9 +4450,17 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
                  (uint32_t)(vw + 0.5f), (uint32_t)(vh + 0.5f), pre_rcas);
     }
     T.vkCmdEndRendering(cb);
-    barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_NONE, 0);
+    if (post) {
+        barrier(cb, g_ps.pp_img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        postfx_run(cb, f, g_ps.pp_view, g_ps.view[g_ps.idx], dst, iw, ih);
+    } else {
+        barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_NONE, 0);
+    }
 
     /* Present generated frames before the real frame. Each output has its own
      * descriptor set so recorded draws never observe a later descriptor update. */
@@ -4234,10 +4485,21 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
                                     !generated_needs_downscale &&
                                     g_ps.pipe[P_RCAS] != VK_NULL_HANDLE;
         VkImage generated_dst = g_ps.img[image_index];
-        barrier(cb, generated_dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        rendering(cb, g_ps.view[image_index], iw, ih, true);
+        /* Post chain on generated frames too: otherwise real frames would
+         * be post-processed and generated ones would not, flickering the
+         * effect on and off at the LSFG multiplier. */
+        const bool generated_post = postfx_active() && pp_target(iw, ih);
+        if (generated_post) {
+            barrier(cb, g_ps.pp_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            rendering(cb, g_ps.pp_view, iw, ih, true);
+        } else {
+            barrier(cb, generated_dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            rendering(cb, g_ps.view[image_index], iw, ih, true);
+        }
         const float vw = sx * (float)ww, vh = sy * (float)wh;
         const float rx = (float)generated_w / vw, ry = (float)generated_h / vh;
         float generated_pc[12] = {
@@ -4255,12 +4517,20 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
             generated_pc[4] = rx;
             generated_pc[5] = ry;
         }
-        quad(cb, f, 5u + i, g_ps.pipe[generated_pipeline], generated_view,
+        quad(cb, f, generated_post ? 4 : 5u + i, g_ps.pipe[generated_pipeline], generated_view,
              generated_pc, iw, ih);
         T.vkCmdEndRendering(cb);
-        barrier(cb, generated_dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_NONE, 0);
+        if (generated_post) {
+            barrier(cb, g_ps.pp_img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            postfx_run(cb, f, g_ps.pp_view, g_ps.view[image_index], generated_dst, iw, ih);
+        } else {
+            barrier(cb, generated_dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_NONE, 0);
+        }
     }
     T.vkEndCommandBuffer(cb);
 
