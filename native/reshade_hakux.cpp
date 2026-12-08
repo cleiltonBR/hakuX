@@ -153,6 +153,35 @@ static bool get_queue_family_props(VkQueueFamilyProperties *out)
     return true;
 }
 
+/* vkGetSwapchainImagesKHR is NULL in the HLE's device table (g_hvk.t):
+ * on this driver vkGetDeviceProcAddr answers NULL for it, while
+ * vkGetInstanceProcAddr resolves it (the glad context loads it the
+ * same way — it never appears in the loader's "invalid" lines). The
+ * bridge called the table's slot and died on it (build 12218a1,
+ * tombstone return 0x305E38 at reshade_hakux.cpp:490, SIGSEGV pc=0),
+ * so never call that slot: resolve it here and refuse to call a NULL
+ * pointer. Resolved once (the device never changes) and cached. */
+static PFN_vkGetSwapchainImagesKHR get_swapchain_images_fn(void)
+{
+    static PFN_vkGetSwapchainImagesKHR fn = nullptr;
+    static bool tried = false;
+    if (tried) return fn;
+    tried = true;
+    auto proc = reshade_loader("vkGetSwapchainImagesKHR");
+    fn = reinterpret_cast<PFN_vkGetSwapchainImagesKHR>(proc);
+    if (fn == nullptr) {
+        /* Last resort: the device proc addr for this device. */
+        auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+            reshade_loader("vkGetDeviceProcAddr"));
+        if (gdpa != nullptr)
+            fn = reinterpret_cast<PFN_vkGetSwapchainImagesKHR>(
+                gdpa(g_hvk.dev, "vkGetSwapchainImagesKHR"));
+    }
+    LOGI("vkGetSwapchainImagesKHR: g_hvk.t=%p resolved=%p",
+         (void *)g_hvk.t.vkGetSwapchainImagesKHR, (void *)fn);
+    return fn;
+}
+
 bool ensure_device(void)
 {
     if (g_device != nullptr) return true;
@@ -475,9 +504,20 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
     g_sc = new reshade::vulkan::object_data<VK_OBJECT_TYPE_SWAPCHAIN_KHR>(
         g_device, sc, *ci, nullptr);
     /* _back_buffers is never filled by the vendored swapchain impl
-     * (upstream's hook code did that); fill it from the swapchain. */
+     * (upstream's hook code did that); fill it from the swapchain.
+     * Never call g_hvk.t.vkGetSwapchainImagesKHR: that slot is NULL
+     * on this driver (see get_swapchain_images_fn). */
+    auto get_images = get_swapchain_images_fn();
+    if (get_images == nullptr) {
+        LOGE("vkGetSwapchainImagesKHR unavailable (g_hvk.t=%p): native chain stays active",
+             (void *)g_hvk.t.vkGetSwapchainImagesKHR);
+        destroy_runtime_locked("on_swapchain:imagens_resolver");
+        g_runtime_fail_reason = "swapchain_imagens";
+        g_runtime_failed = true;
+        return;
+    }
     uint32_t count = 0;
-    if (g_hvk.t.vkGetSwapchainImagesKHR(g_hvk.dev, sc, &count, nullptr) != VK_SUCCESS ||
+    if (get_images(g_hvk.dev, sc, &count, nullptr) != VK_SUCCESS ||
         count == 0) {
         LOGE("vkGetSwapchainImagesKHR count failed");
         destroy_runtime_locked("on_swapchain:imagens_contagem");
@@ -486,7 +526,7 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
         return;
     }
     g_sc->_back_buffers.resize(count);
-    if (g_hvk.t.vkGetSwapchainImagesKHR(g_hvk.dev, sc, &count, g_sc->_back_buffers.data()) != VK_SUCCESS) {
+    if (get_images(g_hvk.dev, sc, &count, g_sc->_back_buffers.data()) != VK_SUCCESS) {
         LOGE("vkGetSwapchainImagesKHR failed");
         destroy_runtime_locked("on_swapchain:imagens");
         g_runtime_fail_reason = "swapchain_imagens";
