@@ -41,6 +41,8 @@
 #include <cstdio>
 #include <stdlib.h>
 #include <string.h>
+#include <atomic>
+#include <exception>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -241,27 +243,79 @@ fs::path ensure_config(const fs::path &root)
     return config;
 }
 
-void destroy_runtime_locked(void)
+/* Tear down the swapchain-tied runtime and its swapchain object.
+ * Must never throw: it runs on the failure paths of on_swapchain and
+ * from the C callers, where an exception would escape into C code and
+ * abort the whole app (the #1108 startup crash: an exception thrown
+ * from `delete g_sc` crossed the extern "C" boundary and killed the
+ * game 6 ms after glad loaded). Every step is guarded and the
+ * globals are nulled BEFORE the object is deleted, so a throw
+ * mid-teardown can never cause a double delete on the next call — a
+ * leaked object is a lesser evil than a crash. `reason` names the
+ * call site in the log, so the next device log points at the exact
+ * step if a teardown ever throws. */
+void destroy_runtime_locked(const char *reason)
 {
+    LOGI("destroy runtime (%s): runtime=%p sc=%p device=%p",
+         reason, (void *)g_runtime, (void *)g_sc, (void *)g_device);
     if (g_runtime != nullptr) {
         /* on_reset destroys the effects (joins the worker threads,
          * waits for the queue to go idle) before the swapchain's
          * images — which the runtime's RTVs reference — are gone. */
-        g_runtime->on_reset();
-        delete g_runtime;
+        reshade::runtime *rt = g_runtime;
         g_runtime = nullptr;
+        try {
+            rt->on_reset();
+            LOGI("destroy runtime (%s): on_reset ok", reason);
+        } catch (const std::exception &e) {
+            LOGE("destroy runtime (%s): excecao em on_reset: %s", reason, e.what());
+        } catch (...) {
+            LOGE("destroy runtime (%s): excecao desconhecida em on_reset", reason);
+        }
+        try {
+            delete rt;
+            LOGI("destroy runtime (%s): runtime apagado", reason);
+        } catch (const std::exception &e) {
+            LOGE("destroy runtime (%s): excecao em delete runtime: %s", reason, e.what());
+        } catch (...) {
+            LOGE("destroy runtime (%s): excecao desconhecida em delete runtime", reason);
+        }
     }
     if (g_sc != nullptr) {
         /* Undo the swapchain-image registration done in on_swapchain:
          * the images go away with the swapchain, and a new swapchain
          * may reuse the handles. Runs while the images still exist
          * (on_swapchain_gone is called before vkDestroySwapchainKHR). */
-        if (g_device != nullptr) {
-            for (VkImage image : g_sc->_back_buffers)
-                g_device->unregister_object<VK_OBJECT_TYPE_IMAGE>(image);
-        }
-        delete g_sc;
+        reshade::vulkan::object_data<VK_OBJECT_TYPE_SWAPCHAIN_KHR> *sc_obj = g_sc;
         g_sc = nullptr;
+        g_current_sc = VK_NULL_HANDLE;
+        const size_t nimg = sc_obj->_back_buffers.size();
+        if (g_device != nullptr) {
+            for (VkImage image : sc_obj->_back_buffers) {
+                try {
+                    g_device->unregister_object<VK_OBJECT_TYPE_IMAGE>(image);
+                } catch (const std::exception &e) {
+                    LOGE("destroy runtime (%s): excecao em unregister imagem: %s", reason, e.what());
+                } catch (...) {
+                    LOGE("destroy runtime (%s): excecao desconhecida em unregister imagem", reason);
+                }
+            }
+            LOGI("destroy runtime (%s): %zu imagem(ns) sem registro", reason, nimg);
+        }
+        /* The vendored ~api_object_impl asserts _private_data.empty():
+         * log how many private entries the swapchain object still
+         * holds before it is deleted, so the next device log shows
+         * whether anything was attached to it. */
+        LOGI("destroy runtime (%s): apagando swapchain (%zu imagem(ns), dados privados=%zu)",
+             reason, nimg, sc_obj->private_data_count());
+        try {
+            delete sc_obj;
+            LOGI("destroy runtime (%s): swapchain apagado", reason);
+        } catch (const std::exception &e) {
+            LOGE("destroy runtime (%s): excecao em delete swapchain: %s", reason, e.what());
+        } catch (...) {
+            LOGE("destroy runtime (%s): excecao desconhecida em delete swapchain", reason);
+        }
     }
     g_current_sc = VK_NULL_HANDLE;
 }
@@ -320,6 +374,15 @@ extern "C" {
 void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
                                 const struct VkSwapchainCreateInfoKHR *ci)
 {
+    /* An exception must never escape into the C caller (swapchain.c):
+     * an uncaught exception through an extern "C" boundary calls
+     * std::terminate and aborts the whole app — the #1108 startup
+     * crash (SIGABRT 6 ms after glad loaded, thrown from the
+     * swapchain teardown). Post-processing must never kill the game:
+     * log it, tear the partial state down, and let the native chain
+     * run. The lock_guard is destroyed by unwinding before the catch
+     * runs, so the catch below may re-lock safely. */
+    try {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (sc == VK_NULL_HANDLE || ci == nullptr) return;
     /* Remember where to retry creation from (sanitized: the pointed-to
@@ -333,7 +396,7 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
 
     /* A new swapchain: the old runtime's RTVs reference the old
      * images, which are already gone (or going). Tear it down first. */
-    destroy_runtime_locked();
+    destroy_runtime_locked("on_swapchain:novo");
     g_runtime_failed = false;
     g_runtime_fail_reason.clear();
 
@@ -374,7 +437,7 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
     if (g_hvk.t.vkGetSwapchainImagesKHR(g_hvk.dev, sc, &count, nullptr) != VK_SUCCESS ||
         count == 0) {
         LOGE("vkGetSwapchainImagesKHR count failed");
-        destroy_runtime_locked();
+        destroy_runtime_locked("on_swapchain:imagens_contagem");
         g_runtime_fail_reason = "swapchain_imagens";
         g_runtime_failed = true;
         return;
@@ -382,7 +445,7 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
     g_sc->_back_buffers.resize(count);
     if (g_hvk.t.vkGetSwapchainImagesKHR(g_hvk.dev, sc, &count, g_sc->_back_buffers.data()) != VK_SUCCESS) {
         LOGE("vkGetSwapchainImagesKHR failed");
-        destroy_runtime_locked();
+        destroy_runtime_locked("on_swapchain:imagens");
         g_runtime_fail_reason = "swapchain_imagens";
         g_runtime_failed = true;
         return;
@@ -417,7 +480,7 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
     g_runtime = new reshade::runtime(g_sc, g_queue, config, false);
     if (!g_runtime->on_init()) {
         LOGE("runtime on_init failed: native chain stays active");
-        destroy_runtime_locked();
+        destroy_runtime_locked("on_swapchain:on_init");
         g_runtime_fail_reason = "on_init";
         g_runtime_failed = true;
         return;
@@ -425,22 +488,53 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
     g_current_sc = sc;
     LOGI("runtime created for swapchain %p (%u back buffers, shaders %s)",
          (void *)sc, count, g_shaders_dir.c_str());
+    } catch (const std::exception &e) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        LOGE("excecao em reshade_hakux_on_swapchain: %s (runtime nao criado, cadeia nativa continua)", e.what());
+        destroy_runtime_locked("on_swapchain:excecao");
+        g_runtime_failed = true;
+        g_runtime_fail_reason = "excecao";
+    } catch (...) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        LOGE("excecao desconhecida em reshade_hakux_on_swapchain (runtime nao criado, cadeia nativa continua)");
+        destroy_runtime_locked("on_swapchain:excecao");
+        g_runtime_failed = true;
+        g_runtime_fail_reason = "excecao";
+    }
 }
 
 void reshade_hakux_on_swapchain_gone(void)
 {
+    try {
     std::lock_guard<std::mutex> lock(g_mutex);
-    destroy_runtime_locked();
+    destroy_runtime_locked("swapchain_gone");
     /* Device/queue impls live on: they are device-level and the next
      * swapchain reuses them. */
+    } catch (const std::exception &e) {
+        LOGE("excecao em reshade_hakux_on_swapchain_gone: %s (cadeia nativa continua)", e.what());
+    } catch (...) {
+        LOGE("excecao desconhecida em reshade_hakux_on_swapchain_gone (cadeia nativa continua)");
+    }
 }
 
 bool reshade_hakux_active(void)
 {
+    try {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_runtime == nullptr || g_runtime_failed) return false;
     if (!nc_present_postfx_master()) return false;
     return any_technique_enabled_locked();
+    } catch (const std::exception &e) {
+        static std::atomic<bool> logged(false);
+        if (!logged.exchange(true))
+            LOGE("excecao em reshade_hakux_active: %s (cadeia nativa continua)", e.what());
+        return false;
+    } catch (...) {
+        static std::atomic<bool> logged_unknown(false);
+        if (!logged_unknown.exchange(true))
+            LOGE("excecao desconhecida em reshade_hakux_active (cadeia nativa continua)");
+        return false;
+    }
 }
 
 bool reshade_hakux_present_image(uint32_t image_index, uint64_t drawn_sem,
@@ -448,6 +542,7 @@ bool reshade_hakux_present_image(uint32_t image_index, uint64_t drawn_sem,
 {
     if (out_wait_sem == nullptr) return false;
     *out_wait_sem = drawn_sem;
+    try {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_runtime == nullptr || g_runtime_failed) return false;
     if (!nc_present_postfx_master()) return false;
@@ -475,10 +570,29 @@ bool reshade_hakux_present_image(uint32_t image_index, uint64_t drawn_sem,
     }
     *out_wait_sem = reinterpret_cast<uint64_t>(info.pWaitSemaphores[0]);
     return true;
+    } catch (const std::exception &e) {
+        /* Runs every frame: log only the first exception, then fall
+         * back to the native chain. Reset the wait semaphore to the
+         * frame's own drawn_sem: the flush may have rewritten it
+         * before throwing, and a false return must present on
+         * drawn_sem (see the header contract). */
+        *out_wait_sem = drawn_sem;
+        static std::atomic<bool> logged(false);
+        if (!logged.exchange(true))
+            LOGE("excecao em reshade_hakux_present_image: %s (cadeia nativa continua)", e.what());
+        return false;
+    } catch (...) {
+        *out_wait_sem = drawn_sem;
+        static std::atomic<bool> logged_unknown(false);
+        if (!logged_unknown.exchange(true))
+            LOGE("excecao desconhecida em reshade_hakux_present_image (cadeia nativa continua)");
+        return false;
+    }
 }
 
 char *reshade_hakux_list_json(void)
 {
+    try {
     std::lock_guard<std::mutex> lock(g_mutex);
     /* The UI needs the state even when there is no runtime: report it
      * instead of nullptr, so the menu can show why the list is empty
@@ -603,6 +717,20 @@ char *reshade_hakux_list_json(void)
     }
     json += "]}";
     return strdup(json.c_str());
+    } catch (const std::exception &e) {
+        /* Polled once a second by the UI: log only the first
+         * exception and report the failure with its real reason, so
+         * the menu shows "falhou / excecao" instead of an empty list. */
+        static std::atomic<bool> logged(false);
+        if (!logged.exchange(true))
+            LOGE("excecao em reshade_hakux_list_json: %s", e.what());
+        return strdup("{\"ready\":false,\"loading\":false,\"active\":false,\"status\":\"falhou\",\"detail\":\"excecao\",\"effects\":[]}");
+    } catch (...) {
+        static std::atomic<bool> logged_unknown(false);
+        if (!logged_unknown.exchange(true))
+            LOGE("excecao desconhecida em reshade_hakux_list_json");
+        return strdup("{\"ready\":false,\"loading\":false,\"active\":false,\"status\":\"falhou\",\"detail\":\"excecao\",\"effects\":[]}");
+    }
 }
 
 /* Retry runtime creation from the last swapchain (UI: "Atualizar lista"
@@ -611,6 +739,7 @@ char *reshade_hakux_list_json(void)
  * stored handle/info are copied out first. */
 bool reshade_hakux_retry_create(void)
 {
+    try {
     VkSwapchainKHR sc;
     VkSwapchainCreateInfoKHR ci;
     {
@@ -623,6 +752,13 @@ bool reshade_hakux_retry_create(void)
     reshade_hakux_on_swapchain(sc, &ci);
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_runtime != nullptr;
+    } catch (const std::exception &e) {
+        LOGE("excecao em reshade_hakux_retry_create: %s (cadeia nativa continua)", e.what());
+        return false;
+    } catch (...) {
+        LOGE("excecao desconhecida em reshade_hakux_retry_create (cadeia nativa continua)");
+        return false;
+    }
 }
 
 /* Recompile all effects from the search paths (UI: "Atualizar lista" /
@@ -635,6 +771,7 @@ bool reshade_hakux_retry_create(void)
  * a runtime exists afterwards. */
 bool reshade_hakux_reload_effects(void)
 {
+    try {
     VkSwapchainKHR sc;
     VkSwapchainCreateInfoKHR ci;
     {
@@ -645,18 +782,26 @@ bool reshade_hakux_reload_effects(void)
         sc = g_last_sc;
         ci = g_last_ci;
         LOGI("reloading all effects from %s (runtime recreate)", g_shaders_dir.c_str());
-        destroy_runtime_locked();
+        destroy_runtime_locked("reload");
     }
     /* on_swapchain locks again internally (non-recursive mutex). */
     reshade_hakux_on_swapchain(sc, &ci);
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_runtime != nullptr;
+    } catch (const std::exception &e) {
+        LOGE("excecao em reshade_hakux_reload_effects: %s (cadeia nativa continua)", e.what());
+        return false;
+    } catch (...) {
+        LOGE("excecao desconhecida em reshade_hakux_reload_effects (cadeia nativa continua)");
+        return false;
+    }
 }
 
 void reshade_hakux_set_technique(const char *effect_file,
                                  const char *technique, bool enabled)
 {
     if (effect_file == nullptr || technique == nullptr) return;
+    try {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_runtime == nullptr || g_runtime->is_loading()) return;
     reshade::api::effect_technique tech = g_runtime->find_technique(effect_file, technique);
@@ -675,12 +820,18 @@ void reshade_hakux_set_technique(const char *effect_file,
     g_runtime->save_current_preset();
     nc_present_note_reshade_change();
     LOGI("technique %s / %s -> %s", effect_file, technique, enabled ? "on" : "off");
+    } catch (const std::exception &e) {
+        LOGE("excecao em reshade_hakux_set_technique: %s", e.what());
+    } catch (...) {
+        LOGE("excecao desconhecida em reshade_hakux_set_technique");
+    }
 }
 
 void reshade_hakux_set_uniform(const char *effect_file,
                                const char *variable, float value)
 {
     if (effect_file == nullptr || variable == nullptr) return;
+    try {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_runtime == nullptr || g_runtime->is_loading()) return;
     reshade::api::effect_uniform_variable var =
@@ -699,17 +850,29 @@ void reshade_hakux_set_uniform(const char *effect_file,
     /* No preset save here: sliders call this on every drag step. The
      * UI saves once when the drag ends (reshade_hakux_save_preset). */
     nc_present_note_reshade_change();
+    } catch (const std::exception &e) {
+        LOGE("excecao em reshade_hakux_set_uniform: %s", e.what());
+    } catch (...) {
+        LOGE("excecao desconhecida em reshade_hakux_set_uniform");
+    }
 }
 
 void reshade_hakux_save_preset(void)
 {
+    try {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_runtime == nullptr || g_runtime->is_loading()) return;
     g_runtime->save_current_preset();
+    } catch (const std::exception &e) {
+        LOGE("excecao em reshade_hakux_save_preset: %s", e.what());
+    } catch (...) {
+        LOGE("excecao desconhecida em reshade_hakux_save_preset");
+    }
 }
 
 void reshade_hakux_reset(void)
 {
+    try {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_runtime == nullptr || g_runtime->is_loading()) return;
     /* See any_technique_enabled_locked: template overloads need the base. */
@@ -727,6 +890,11 @@ void reshade_hakux_reset(void)
     g_runtime->save_current_preset();
     nc_present_note_reshade_change();
     LOGI("all techniques disabled, uniforms reset to defaults");
+    } catch (const std::exception &e) {
+        LOGE("excecao em reshade_hakux_reset: %s", e.what());
+    } catch (...) {
+        LOGE("excecao desconhecida em reshade_hakux_reset");
+    }
 }
 
 } /* extern "C" */

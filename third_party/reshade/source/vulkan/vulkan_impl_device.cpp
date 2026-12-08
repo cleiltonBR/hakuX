@@ -25,7 +25,12 @@ reshade::vulkan::device_impl::device_impl(
 	_enabled_features(enabled_features),
 	_api_version(api_version)
 {
-	{	VmaVulkanFunctions functions;
+	{	/* Value-initialize: the fields this code does not assign
+		 * (vkGetInstanceProcAddr / vkGetDeviceProcAddr) select VMA's
+		 * import path, so leaving them indeterminate is undefined
+		 * behavior — a garbage non-null pointer would make VMA call
+		 * through it. */
+		VmaVulkanFunctions functions = {};
 		functions.vkGetPhysicalDeviceProperties = dispatch_table.GetPhysicalDeviceProperties;
 		functions.vkGetPhysicalDeviceMemoryProperties = dispatch_table.GetPhysicalDeviceMemoryProperties;
 		functions.vkAllocateMemory = dispatch_table.AllocateMemory;

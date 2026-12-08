@@ -80,6 +80,11 @@ namespace reshade::api
 				_private_data.erase(*reinterpret_cast<const guid_t *>(guid));
 		}
 
+		/* How many private-data entries are still attached (diagnostic:
+		 * the destructor below asserts this is empty, so a caller
+		 * about to delete the object can log it first). */
+		size_t private_data_count() const { return _private_data.size(); }
+
 		uint64_t get_native() const final { return (uint64_t)_orig; }
 
 		T _orig;
