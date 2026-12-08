@@ -26,6 +26,7 @@ endif()
 get_filename_component(NC_REPO "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/fex.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/hle.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/reshade.cmake")
 
 # libslirp (NC_DEPS/libslirp, 4.7.0, unmodified): the NAT backend's TCP/IP
 # stack (net/nat.c), on the GLib subset plus net/slirp/glib.h. Its public
