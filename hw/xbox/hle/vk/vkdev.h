@@ -8,6 +8,10 @@
 #include <volk.h>
 #include <vulkan/vulkan_android.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Command buffers in flight (back.c's ring, one recording each): a slot's
  * recording starts once its previous submission has completed, so the
  * per-slot resources (batch.c's indices, gamma.c, zread.c) hold one each. */
@@ -147,5 +151,9 @@ void hle_vk_queue_unlock(void);
 int64_t hle_vk_queue_wait_ns(void);
 int hle_vk_memtype(uint32_t bits, VkMemoryPropertyFlags want,
                    VkMemoryPropertyFlags avoid);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

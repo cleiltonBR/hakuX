@@ -13,6 +13,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* ---- the guest CPU ------------------------------------------------------- */
 
 /* x86 general registers, in their encoding order. */
@@ -155,5 +159,9 @@ void *hle_host_vk_loader(void);
 /* Disc reads so far: operations, bytes and the time spent in them
  * (diagnostics: the hitch monitor); false if the host doesn't count them. */
 bool hle_host_disc_stats(uint64_t *ops, uint64_t *bytes, uint64_t *ns);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

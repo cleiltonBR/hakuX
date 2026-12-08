@@ -10,6 +10,10 @@
 #include "native/core/nc.h"
 #include "hw/xbox/hle/vk/swapchain.h"   /* HlePostFx, for nc_present_set_postfx */
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 struct ANativeWindow;
 
 /* present.c — on the window's thread. */
@@ -70,5 +74,9 @@ int nc_vk_driver_kgsl_priority(void);
 
 /* vsync.c — the panel's vsyncs to the emulated display's vblank clock. */
 void nc_vsync_start(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
