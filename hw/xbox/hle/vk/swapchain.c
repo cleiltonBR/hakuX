@@ -49,6 +49,14 @@
 #define PS_FRAMES 3             /* the presenter's submits in flight */
 #define PS_RAMP 1024            /* a frame's share of the ramp buffer (768 used) */
 
+/* Descriptor-set slots in PsFrame.set (see the struct): one set per draw
+ * recorded in a command buffer. The real frame's post chain takes five
+ * slots from PS_SET_POST_BASE (filter, bloom, vibrance, color, copy) and
+ * each LSFG generated frame's chain takes five from PS_SET_GEN_BASE(i). */
+#define PS_SET_COUNT 24
+#define PS_SET_POST_BASE 4
+#define PS_SET_GEN_BASE(i) (9u + 5u * (i))
+
 /* FSR 1.0 on, replacing the SGSR scaling path (0: SGSR as before) */
 #ifndef HAKUX_FSR
 #define HAKUX_FSR 1
@@ -86,7 +94,20 @@ typedef struct PsFrame {
     VkCommandBuffer cb;
     VkSemaphore acquired;       /* its swapchain image is ready */
     VkSemaphore lsfg_acquired[3]; /* extra swapchain images for generated frames */
-    VkDescriptorSet set[8];     /* window, FXAA, EASU and generated-frame draws */
+    /* One descriptor set per draw recorded in this command buffer. A
+     * set's contents are read when its draw executes, not frozen when the
+     * draw is recorded, so two draws sharing a slot both sample the last
+     * image written to it: with post on, the filter, every effect and the
+     * copy all rewrote slot 4, so every draw sampled the filter's own
+     * destination (pp_img, content discarded by the UNDEFINED barrier)
+     * and the screen came out black with the chain "running". Layout:
+     * 0 window, 1 FXAA, 2 EASU, 3 RCAS/intermediate, 4-8 the real
+     * frame's post chain (filter, bloom, vibrance, color, copy), 9-23
+     * the LSFG generated frames' post chains, five slots each. Slots
+     * 5-7 keep their old meaning for generated frames on the non-post
+     * path, which never runs in the same command buffer as a post chain
+     * (post on the real frame implies post on the generated frames). */
+    VkDescriptorSet set[PS_SET_COUNT];
     /* One immutable descriptor set per dispatch recorded in this command buffer:
      * real frame plus up to three LSFG-generated frames. */
     VkDescriptorSet nis_set[4];
@@ -3186,14 +3207,14 @@ static bool init(void)
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
         .pSetLayouts = &g_ps.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
     VkDescriptorPoolSize ps[5] = {
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, PS_FRAMES * 8 },
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, PS_FRAMES * 12 },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, PS_FRAMES * PS_SET_COUNT },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, PS_FRAMES * (PS_SET_COUNT + 4) },
         { VK_DESCRIPTOR_TYPE_SAMPLER, PS_FRAMES * 4 },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, PS_FRAMES * 12 },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, PS_FRAMES * 4 }
     };
     VkDescriptorPoolCreateInfo pci = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = PS_FRAMES * 12,
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = PS_FRAMES * (PS_SET_COUNT + 4),
         .poolSizeCount = ARRAY_SIZE(ps), .pPoolSizes = ps };
     VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = PS_FRAMES * PS_RAMP,
                                .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT };
@@ -3222,9 +3243,10 @@ static bool init(void)
                                         .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
                                         .queueFamilyIndex = g_hvk.qfam };
         VkSemaphoreCreateInfo si = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-        VkDescriptorSetLayout l[8] = { g_ps.dsl, g_ps.dsl, g_ps.dsl, g_ps.dsl, g_ps.dsl, g_ps.dsl, g_ps.dsl, g_ps.dsl };
+        VkDescriptorSetLayout l[PS_SET_COUNT];
+        for (unsigned s = 0; s < PS_SET_COUNT; ++s) l[s] = g_ps.dsl;
         VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-                                            .descriptorPool = g_ps.dp, .descriptorSetCount = 8,
+                                            .descriptorPool = g_ps.dp, .descriptorSetCount = PS_SET_COUNT,
                                             .pSetLayouts = l };
         if (T.vkCreateCommandPool(g_hvk.dev, &cpi, NULL, &f->pool) != VK_SUCCESS ||
             T.vkCreateSemaphore(g_hvk.dev, &si, NULL, &f->acquired) != VK_SUCCESS ||
@@ -3845,13 +3867,16 @@ static bool postfx_ready(void)
     return postfx_active() && g_ps.pipe[P_PP_COPY] != VK_NULL_HANDLE;
 }
 
-/* One post pass (descriptor set 4): src_view into dst, through pipe, with
- * extra as the shader's pc.extra. The pass covers the whole window: the
- * final filter pass already applied the letterbox and the panel rotation,
- * so the rect is the full window and the rotation is the identity. */
-static void postfx_pass(VkCommandBuffer cb, PsFrame *f, VkPipeline pipe, VkImageView src_view,
-                        VkImage dst_img, VkImageView dst_view, const float extra[4],
-                        uint32_t w, uint32_t h)
+/* One post pass: src_view into dst, through pipe, with extra as the
+ * shader's pc.extra, on its own descriptor set (set is this draw's slot
+ * in PsFrame.set: a set shared with another draw in this command buffer
+ * would make both draws sample the last image written to it). The pass
+ * covers the whole window: the final filter pass already applied the
+ * letterbox and the panel rotation, so the rect is the full window and
+ * the rotation is the identity. */
+static void postfx_pass(VkCommandBuffer cb, PsFrame *f, unsigned set, VkPipeline pipe,
+                        VkImageView src_view, VkImage dst_img, VkImageView dst_view,
+                        const float extra[4], uint32_t w, uint32_t h)
 {
     barrier(cb, dst_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
@@ -3859,7 +3884,7 @@ static void postfx_pass(VkCommandBuffer cb, PsFrame *f, VkPipeline pipe, VkImage
     rendering(cb, dst_view, w, h, true);
     const float pc[12] = { -1.0f, -1.0f, 1.0f, 1.0f, extra[0], extra[1], extra[2], extra[3],
                            1.0f, 0.0f, 0.0f, 1.0f };
-    quad(cb, f, 4, pipe, src_view, pc, w, h);
+    quad(cb, f, set, pipe, src_view, pc, w, h);
     T.vkCmdEndRendering(cb);
     barrier(cb, dst_img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -3872,9 +3897,12 @@ static void postfx_pass(VkCommandBuffer cb, PsFrame *f, VkPipeline pipe, VkImage
  * Effects ping-pong between pp_img and fs_img; if fs_img cannot be made at
  * this size there is no second intermediate and the chain copies straight
  * through with no effects. fs_img held a post intermediate afterwards, not
- * an FSR EASU output: never let a later frame reuse it as one. */
-static void postfx_run(VkCommandBuffer cb, PsFrame *f, VkImageView src_view, VkImageView dst_view,
-                       VkImage dst, uint32_t w, uint32_t h)
+ * an FSR EASU output: never let a later frame reuse it as one. Every draw
+ * in the chain gets its own descriptor set, base_set + role: the filter
+ * that filled pp_img used base_set, bloom base_set+1, vibrance +2, color
+ * +3, the copy +4 (see PsFrame.set). */
+static void postfx_run(VkCommandBuffer cb, PsFrame *f, unsigned base_set, VkImageView src_view,
+                       VkImageView dst_view, VkImage dst, uint32_t w, uint32_t h)
 {
     VkImage cur_img = g_ps.pp_img;
     VkImageView cur_view = src_view;
@@ -3885,7 +3913,7 @@ static void postfx_run(VkCommandBuffer cb, PsFrame *f, VkImageView src_view, VkI
                                      g_postfx.bloom_radius, 0.0f };
             VkImage next_img = cur_img == g_ps.pp_img ? g_ps.fs_img : g_ps.pp_img;
             VkImageView next_view = cur_img == g_ps.pp_img ? g_ps.fs_view : g_ps.pp_view;
-            postfx_pass(cb, f, g_ps.pipe[P_PP_BLOOM], cur_view, next_img, next_view, extra, w, h);
+            postfx_pass(cb, f, base_set + 1, g_ps.pipe[P_PP_BLOOM], cur_view, next_img, next_view, extra, w, h);
             cur_img = next_img;
             cur_view = next_view;
         }
@@ -3893,7 +3921,7 @@ static void postfx_run(VkCommandBuffer cb, PsFrame *f, VkImageView src_view, VkI
             const float extra[4] = { g_postfx.vibrance_strength, 0.0f, 0.0f, 0.0f };
             VkImage next_img = cur_img == g_ps.pp_img ? g_ps.fs_img : g_ps.pp_img;
             VkImageView next_view = cur_img == g_ps.pp_img ? g_ps.fs_view : g_ps.pp_view;
-            postfx_pass(cb, f, g_ps.pipe[P_PP_VIBRANCE], cur_view, next_img, next_view, extra, w, h);
+            postfx_pass(cb, f, base_set + 2, g_ps.pipe[P_PP_VIBRANCE], cur_view, next_img, next_view, extra, w, h);
             cur_img = next_img;
             cur_view = next_view;
         }
@@ -3902,7 +3930,7 @@ static void postfx_run(VkCommandBuffer cb, PsFrame *f, VkImageView src_view, VkI
                                      g_postfx.temperature, g_postfx.vignette };
             VkImage next_img = cur_img == g_ps.pp_img ? g_ps.fs_img : g_ps.pp_img;
             VkImageView next_view = cur_img == g_ps.pp_img ? g_ps.fs_view : g_ps.pp_view;
-            postfx_pass(cb, f, g_ps.pipe[P_PP_COLOR], cur_view, next_img, next_view, extra, w, h);
+            postfx_pass(cb, f, base_set + 3, g_ps.pipe[P_PP_COLOR], cur_view, next_img, next_view, extra, w, h);
             cur_img = next_img;
             cur_view = next_view;
         }
@@ -3944,7 +3972,7 @@ static void postfx_run(VkCommandBuffer cb, PsFrame *f, VkImageView src_view, VkI
     if (g_ps.pipe[P_PP_COPY]) {
         const float pc[12] = { -1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                                1.0f, 0.0f, 0.0f, 1.0f };
-        quad(cb, f, 4, g_ps.pipe[P_PP_COPY], cur_view, pc, w, h);
+        quad(cb, f, base_set + 4, g_ps.pipe[P_PP_COPY], cur_view, pc, w, h);
     }
     T.vkCmdEndRendering(cb);
     barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -4486,7 +4514,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
         rendering(cb, g_ps.view[g_ps.idx], iw, ih, true);
     }
     if (g_ps.have) {
-        quad(cb, f, post ? 4 : 0, g_ps.pipe[p], src, pc, iw, ih);
+        quad(cb, f, post ? PS_SET_POST_BASE : 0, g_ps.pipe[p], src, pc, iw, ih);
         const bool final_rcas = cas && g_ps.pipe[P_RCAS] && p == P_RCAS;
         const bool fsr_rcas = use_fsr && final_rcas;
         nis_status(8, nis_done ? (nis_sharpen_only ? 4 : 3) :
@@ -4503,7 +4531,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        postfx_run(cb, f, g_ps.pp_view, g_ps.view[g_ps.idx], dst, iw, ih);
+        postfx_run(cb, f, PS_SET_POST_BASE, g_ps.pp_view, g_ps.view[g_ps.idx], dst, iw, ih);
     } else {
         barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -4566,7 +4594,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
             generated_pc[4] = rx;
             generated_pc[5] = ry;
         }
-        quad(cb, f, generated_post ? 4 : 5u + i, g_ps.pipe[generated_pipeline], generated_view,
+        quad(cb, f, generated_post ? PS_SET_GEN_BASE(i) : 5u + i, g_ps.pipe[generated_pipeline], generated_view,
              generated_pc, iw, ih);
         T.vkCmdEndRendering(cb);
         if (generated_post) {
@@ -4574,7 +4602,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                     VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-            postfx_run(cb, f, g_ps.pp_view, g_ps.view[image_index], generated_dst, iw, ih);
+            postfx_run(cb, f, PS_SET_GEN_BASE(i), g_ps.pp_view, g_ps.view[image_index], generated_dst, iw, ih);
         } else {
             barrier(cb, generated_dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
