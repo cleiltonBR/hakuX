@@ -407,6 +407,9 @@ void nc_kernel_apu_spin(NcKernel *k, NcFrame *f);
 /* seh.c: RtlRaiseException and RtlUnwind, and their stubs. */
 void nc_seh_register(NcKernel *k);
 void nc_seh_stub(NcKernel *k, NcFrame *f, unsigned ordinal);
+/* A page fault as STATUS_ACCESS_VIOLATION, delivered to the title's SEH
+ * chain (seh.c). True when the guest was redirected at a handler. */
+bool nc_seh_raise_page_fault(NcKernel *k, NcFrame *f, uint32_t va, uint32_t eip, bool write);
 /* After the XBE is loaded: what the kernel exposes about the title. xbe_fd:
  * the XBE's host file when it isn't on the disc (else -1). */
 void nc_kernel_title_loaded(NcKernel *k, const struct NcDisc *disc, const struct NcDiscFile *xbe, int xbe_fd,

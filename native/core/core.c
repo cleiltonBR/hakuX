@@ -363,6 +363,40 @@ void nc_mmio_fault_sites(char *buf, size_t len)
     memset(g_mfs, 0, sizeof(g_mfs));
 }
 
+/* What a rejected page fault looked like — the registers at the fault, the
+ * faulting instruction's bytes, and the head of the title's SEH chain with
+ * its first handler. One session with this answers whether the title had a
+ * handler registered (Rainbow Six at 0x0024ce04: fs:[0] then tells).
+ * Capped like the rejection log: a title that probes in a loop must not
+ * flood the log. */
+static void fault_diagnose(NcCore *c, NcFrame *f, uint32_t va)
+{
+    static unsigned s_logged;
+    if (s_logged++ >= 64) {
+        return;
+    }
+    NcKernel *k = &c->kernel;
+    const uint32_t eip = nc_frame_eip(f);
+    char insn[48] = "";
+    int n = 0;
+    for (unsigned b = 0; b < 16 && nc_vm_phys(&c->vm, eip + b) != UINT32_MAX; b++) {
+        n += snprintf(insn + n, sizeof(insn) - (size_t)n, "%02x",
+                      *(const uint8_t *)nc_vm_host(&c->vm, eip + b));
+    }
+    const uint32_t chain = nc_vm_rd32(&c->vm, k->kpcr_va);
+    uint32_t first_handler = 0;
+    if (chain != 0xFFFFFFFFu && nc_vm_phys(&c->vm, chain) != UINT32_MAX &&
+        nc_vm_phys(&c->vm, chain + 4) != UINT32_MAX) {
+        first_handler = nc_vm_rd32(&c->vm, chain + 4);
+    }
+    nc_log("hakuX-native",
+           "fault: va=%08x eip=%08x gpr eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x ebp=%08x esp=%08x eflags=%08x insn=%s fs0=%08x first_handler=%08x",
+           va, eip, nc_frame_gpr(f, NC_EAX), nc_frame_gpr(f, NC_EBX), nc_frame_gpr(f, NC_ECX),
+           nc_frame_gpr(f, NC_EDX), nc_frame_gpr(f, NC_ESI), nc_frame_gpr(f, NC_EDI),
+           nc_frame_gpr(f, NC_EBP), nc_frame_gpr(f, NC_ESP), nc_frame_eflags(f), insn, chain,
+           first_handler);
+}
+
 bool nc_core_fault(NcCore *c, int sig, siginfo_t *info, void *ucontext)
 {
     if (sig == SIGILL) {
@@ -451,6 +485,15 @@ bool nc_core_fault(NcCore *c, int sig, siginfo_t *info, void *ucontext)
                nc_frame_eip(f));
     }
     if (!nc_kernel_page_fault(&c->kernel, f, (uint32_t)va, nc_cpu_fault_is_write(ucontext))) {
+        /* No IDT handler for it: on the Xbox this fault reaches the title
+         * as STATUS_ACCESS_VIOLATION through its SEH chain, and only dies
+         * when no handler takes it. */
+        fault_diagnose(c, f, (uint32_t)va);
+        if (nc_seh_raise_page_fault(&c->kernel, f, (uint32_t)va, nc_frame_eip(f),
+                                    nc_cpu_fault_is_write(ucontext))) {
+            nc_cpu_fault_resume(c->cpu, ucontext);
+            return true;
+        }
         return fault_report(c, pc, va, "the title doesn't handle it");
     }
     nc_cpu_fault_resume(c->cpu, ucontext);

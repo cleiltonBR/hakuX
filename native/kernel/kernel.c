@@ -1358,10 +1358,10 @@ bool nc_kernel_page_fault(NcKernel *k, NcFrame *f, uint32_t va, bool write)
             const uint32_t gate_lo = nc_vm_rd32(k->vm, k->idt_va + 8 * 14);
             const uint32_t gate_hi = nc_vm_rd32(k->vm, k->idt_va + 8 * 14 + 4);
             nc_log("hakuX-native",
-                   "paging: #PF rejected reason=%s va=%08x write=%u eip=%08x old_esp=%08x new_esp=%08x handler=%08x trap=%08x idt14=%08x:%08x stack_pa=%08x..%08x",
+                   "paging: #PF rejected reason=%s va=%08x write=%u eip=%08x old_esp=%08x new_esp=%08x handler=%08x trap=%08x idt14=%08x:%08x stack_pa=%08x..%08x seh=%08x",
                    handler == k->trap_va ? "default-handler" : "unmapped-stack", va, write,
                    nc_frame_eip(f), old_esp, esp, handler, k->trap_va, gate_hi, gate_lo,
-                   stack_first_pa, stack_last_pa);
+                   stack_first_pa, stack_last_pa, nc_vm_rd32(k->vm, k->kpcr_va));
         }
         return false;
     }

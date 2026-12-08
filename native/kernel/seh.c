@@ -66,12 +66,14 @@ enum { CONTINUE_EXECUTION, CONTINUE_SEARCH, NESTED_EXCEPTION, COLLIDED_UNWIND };
  *   +20  DispatcherContext: the frame a nested raise or collided unwind reports
  *   +24  the kernel's registration around the call: Next, Handler, the frame
  *        being handled
- *   +36  CONTEXT; then the EXCEPTION_RECORD of an unwind given none */
+ *   +36  CONTEXT; then the EXCEPTION_RECORD of an unwind given none, then
+ *        the EXCEPTION_RECORD of a page fault raised here */
 #define LV_DISP 20
 #define LV_REG  24
 #define LV_CTX  36
 #define LV_REC  (LV_CTX + CX_SIZE)
-#define LV_SIZE (LV_REC + ER_SIZE)
+#define LV_FREC (LV_REC + ER_SIZE)
+#define LV_SIZE (LV_FREC + ER_SIZE)
 
 static uint32_t rd(NcKernel *k, uint32_t va)
 {
@@ -282,6 +284,66 @@ static uint64_t RtlRaiseException(NcKernel *k, NcFrame *f, const uint32_t *a)
     }
     step(k, f, t);
     return 0;
+}
+
+#define STATUS_ACCESS_VIOLATION 0xC0000005u
+
+/* A page fault the title's page-fault handler didn't take, as the Xbox
+ * kernel delivers it: KiTrap14 -> MmAccessFault -> KiDispatchException
+ * with STATUS_ACCESS_VIOLATION, whose parameters are the access (0 read,
+ * 1 write) and the faulting address, and whose address is the faulting
+ * instruction. The CONTEXT returns to that instruction, so a handler that
+ * returns ExceptionContinueExecution runs it again — as on the Xbox.
+ *
+ * False when there is no chain to deliver to (the caller takes the fault
+ * as before) or the dispatch can't be set up; true when the guest was
+ * redirected at its first handler. */
+bool nc_seh_raise_page_fault(NcKernel *k, NcFrame *f, uint32_t va, uint32_t eip, bool write)
+{
+    NcThread *t = k->current;
+    if (!t) {
+        return false;
+    }
+    const uint32_t head = chain_head(k);
+    if (head == CHAIN_END) {
+        return false; /* nothing registered: the fault stays fatal */
+    }
+    const uint32_t esp = nc_frame_gpr(f, NC_ESP);
+    /* The level frame and the record in it land below esp: they must be on
+     * mapped stack pages, or the dispatch writes into the guard. The frame
+     * is under a page, but it may straddle a page boundary: check both ends. */
+    const uint32_t base = (esp - LV_SIZE) & ~15u;
+    if (nc_vm_phys(k->vm, base) == UINT32_MAX || nc_vm_phys(k->vm, base + LV_SIZE - 1) == UINT32_MAX) {
+        return false;
+    }
+    NcSeh *l = push_level(k, f, t, esp);
+    if (!l) {
+        return false;
+    }
+    /* The record lives in the level frame, above the handler's stack: a
+     * nested dispatch below it can't clobber it. */
+    l->rec = l->base + LV_FREC;
+    uint8_t *r = nc_vm_host(k->vm, l->rec);
+    memset(r, 0, ER_SIZE);
+    nc_wr32(r + ER_CODE, STATUS_ACCESS_VIOLATION);
+    nc_wr32(r + ER_ADDRESS, eip);
+    nc_wr32(r + ER_NPARAMS, 2);
+    nc_wr32(r + ER_INFO, write ? 1u : 0u);
+    nc_wr32(r + ER_INFO + 4, va);
+    capture(k, f, l->ctx, eip, esp);
+    l->reg = head;
+    k->redirected = true;
+    k->cr2 = va;
+    k->page_faults++;
+    static unsigned s_logged;
+    if (s_logged++ < 64) {
+        char calls[96];
+        nc_kernel_frame_chain(k, f, calls, sizeof(calls));
+        nc_log("hakuX-native", "seh: t%u raises %08x at %08x (page fault va %08x %s) | frames%s", t->id,
+               STATUS_ACCESS_VIOLATION, eip, va, write ? "write" : "read", calls);
+    }
+    step(k, f, t);
+    return true;
 }
 
 /* RtlUnwind(TargetFrame, TargetIp, ExceptionRecord, ReturnValue): calls the
