@@ -423,10 +423,12 @@ unsigned nc_cheats_run(const NcCheatMem *m)
         if (c->once && c->done == gen) {
             continue;
         }
-        const uint64_t misses = c->misses;
+        const unsigned before = wrote;
         wrote += run_one(c, m);
-        if (c->misses == misses) {
-            c->done = gen;              /* a once cheat retries while its memory isn't there */
+        if (wrote > before) {
+            c->done = gen;              /* a once cheat is done only once it really wrote:
+                                           one guarded by a false if, or whose writes were
+                                           already the target value, retries next frame */
         }
     }
     return wrote;

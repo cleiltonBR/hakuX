@@ -1439,13 +1439,18 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       downloadButton.isEnabled = false
       downloadButton.text = "Baixando..."
       Thread {
-        val ok = ModCatalog.download(this, key)
+        val result = ModCatalog.download(this, key)
         runOnUiThread {
           dialog.dismiss()
           Toast.makeText(
             this,
-            if (ok) "Download concluído. Reinicie o jogo para aplicar os patches."
-            else "Não há conteúdo para esta versão ou o download falhou.",
+            when (result) {
+              ModCatalog.DownloadResult.OK -> "Download concluído. Reinicie o jogo para aplicar os patches."
+              ModCatalog.DownloadResult.NO_CONTENT -> "Não há conteúdo publicado para esta versão do jogo."
+              ModCatalog.DownloadResult.RATE_LIMITED -> "Limite de consultas do GitHub atingido (60 por hora). Tente novamente mais tarde."
+              ModCatalog.DownloadResult.NETWORK_ERROR -> "Sem conexão com a internet. Verifique a rede e tente novamente."
+              ModCatalog.DownloadResult.FAILED -> "O download falhou. Tente novamente."
+            },
             Toast.LENGTH_LONG,
           ).show()
         }

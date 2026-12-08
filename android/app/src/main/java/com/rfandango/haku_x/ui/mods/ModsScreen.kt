@@ -60,10 +60,16 @@ fun ModsScreen(gameKey: String, title: String, onBack: () -> Unit) {
           scope.launch {
             downloading = true
             status = "Consultando catálogo..."
-            val ok = withContext(Dispatchers.IO) { ModCatalog.download(context, gameKey) }
+            val result = withContext(Dispatchers.IO) { ModCatalog.download(context, gameKey) }
             game = ModCatalog.load(context, gameKey)
             refreshChoices(game)
-            status = if (ok) "Download concluído. Mods e patches disponíveis." else "Não há conteúdo publicado para esta versão ou o download falhou."
+            status = when (result) {
+              ModCatalog.DownloadResult.OK -> "Download concluído. Mods e patches disponíveis."
+              ModCatalog.DownloadResult.NO_CONTENT -> "Não há conteúdo publicado para esta versão do jogo."
+              ModCatalog.DownloadResult.RATE_LIMITED -> "Limite de consultas do GitHub atingido (60 por hora). Tente novamente mais tarde."
+              ModCatalog.DownloadResult.NETWORK_ERROR -> "Sem conexão com a internet. Verifique a rede e tente novamente."
+              ModCatalog.DownloadResult.FAILED -> "O download falhou. Tente novamente."
+            }
             downloading = false
           }
         },
