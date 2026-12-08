@@ -35,6 +35,7 @@
 #include "hw/xbox/hle/vk/display.h"
 #include "hw/xbox/hle/vk/quirks.h"
 #include "hw/xbox/hle/vk/swapchain.h"
+#include "native/reshade_hakux.h"   /* ReShade FX runtime bridge */
 #include <math.h>
 #include "hw/xbox/hle/vk/nis_coefficients.h"
 #include "hw/xbox/hle/vk/lsfg_native.h"
@@ -3331,6 +3332,9 @@ static void drop_window(void)
     if (g_ps.sc || g_ps.surf) {
         idle();
     }
+    /* The ReShade runtime's RTVs reference the swapchain's images:
+     * tear it down before any image or the swapchain is destroyed. */
+    reshade_hakux_on_swapchain_gone();
     drop_images();
     if (g_ps.sc) {
         T.vkDestroySwapchainKHR(g_hvk.dev, g_ps.sc, NULL);
@@ -3455,6 +3459,9 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     VkSwapchainKHR old = g_ps.sc;
     if (old) {
         idle();
+        /* The ReShade runtime's RTVs reference the old images: tear it
+         * down before the old swapchain goes away. */
+        reshade_hakux_on_swapchain_gone();
     }
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_ps.surf,
@@ -3527,6 +3534,9 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     g_ps.fmt = fmt.format;
     hle_log("hakuX-hle-back", "present: swapchain %ux%u (the window %ux%u, turned %u degrees), %u images, "
             "format %d", w, h, g_ps.wsize.width, g_ps.wsize.height, turn * 90, ni, fmt.format);
+    /* The ReShade FX runtime renders into the swapchain's images: create
+     * it now (or leave the native chain in charge when it cannot). */
+    reshade_hakux_on_swapchain(g_ps.sc, &ci);
     return g_ps.pipe[P_BILINEAR] != VK_NULL_HANDLE;
 }
 
@@ -4500,8 +4510,10 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
     /* Post chain: the final pass lands in pp_img instead of the window,
      * then the effects run and copy into the window. A missing copy pipeline
      * never takes the post path (postfx_ready): the window would be cleared
-     * with nothing copied into it. */
-    const bool post = g_ps.have && postfx_ready() && pp_target(iw, ih);
+     * with nothing copied into it. When the ReShade FX runtime is active
+     * it renders instead (no stacking with the native chain). */
+    const bool reshade_active = reshade_hakux_active();
+    const bool post = g_ps.have && postfx_ready() && !reshade_active && pp_target(iw, ih);
     if (post) {
         barrier(cb, g_ps.pp_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
@@ -4565,7 +4577,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
          * be post-processed and generated ones would not, flickering the
          * effect on and off at the LSFG multiplier. Same gate as the real
          * frame: a missing copy pipeline never takes the post path. */
-        const bool generated_post = postfx_ready() && pp_target(iw, ih);
+        const bool generated_post = postfx_ready() && !reshade_active && pp_target(iw, ih);
         if (generated_post) {
             barrier(cb, g_ps.pp_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
@@ -4688,10 +4700,20 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
         hle_vk_queue_lock();
         const int64_t tp0 = hle_now_ns();
         for (unsigned i = 0; i < lsfg_acquired_count; ++i) {
+            /* The ReShade runtime renders into this image after the frame
+             * command buffer: flush its immediate list waiting on the
+             * drawn semaphore and present on the semaphore it signals.
+             * When it rendered, the present waits on its semaphore even
+             * in cpu_wait mode, or the compositor could read the image
+             * before the effects finished. */
+            uint64_t generated_wait = (uint64_t)g_ps.drawn[lsfg_acquired_indices[i]];
+            const bool generated_reshade = reshade_active &&
+                reshade_hakux_present_image(lsfg_acquired_indices[i], generated_wait, &generated_wait);
+            const VkSemaphore generated_wait_sem = (VkSemaphore)generated_wait;
             const VkPresentInfoKHR generated_pi = {
                 .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-                .waitSemaphoreCount = cpu_wait ? 0u : 1u,
-                .pWaitSemaphores = cpu_wait ? NULL : &g_ps.drawn[lsfg_acquired_indices[i]],
+                .waitSemaphoreCount = (cpu_wait && !generated_reshade) ? 0u : 1u,
+                .pWaitSemaphores = (cpu_wait && !generated_reshade) ? NULL : &generated_wait_sem,
                 .swapchainCount = 1, .pSwapchains = &g_ps.sc,
                 .pImageIndices = &lsfg_acquired_indices[i]
             };
@@ -4706,6 +4728,13 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, b
             else if (generated_pr == VK_ERROR_DEVICE_LOST)
                 hle_vk_lose(generated_pr, "vkQueuePresentKHR (LSFG)");
         }
+        /* The ReShade runtime renders into the real frame the same way. */
+        uint64_t real_wait = (uint64_t)g_ps.drawn[g_ps.idx];
+        const bool real_reshade = reshade_active &&
+            reshade_hakux_present_image(g_ps.idx, real_wait, &real_wait);
+        const VkSemaphore real_wait_sem = (VkSemaphore)real_wait;
+        pi.waitSemaphoreCount = (cpu_wait && !real_reshade) ? 0u : 1u;
+        pi.pWaitSemaphores = (cpu_wait && !real_reshade) ? NULL : &real_wait_sem;
         pr = T.vkQueuePresentKHR(g_hvk.queue, &pi);
         if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR)
             lsfg_stats_record(false);

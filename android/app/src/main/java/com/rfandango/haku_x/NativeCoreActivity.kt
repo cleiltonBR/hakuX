@@ -69,6 +69,7 @@ import com.rfandango.haku_x.overlay.OverlayEditorBar
 import com.rfandango.haku_x.ui.theme.AppTheme
 import java.io.File
 import java.util.TimeZone
+import org.json.JSONObject
 import org.libsdl.app.SDLActivity
 
 /**
@@ -444,6 +445,9 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     args += "postfx_contrast=${settings.postfxContrast}"
     args += "postfx_temperature=${settings.postfxTemperature}"
     args += "postfx_vignette=${settings.postfxVignette}"
+    /* ReShade FX runtime: the folder holding the downloaded shader packs
+     * (the runtime is created from it when the swapchain is created). */
+    args += "reshade_dir=${ReshadeShaders.dir(this).absolutePath}"
     /* LSFG shader resources are read from the user's private app-storage copy.
      * The DLL itself is never loaded as executable code. */
     val lsfgPrefs = AppPrefs(this)
@@ -2054,6 +2058,12 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     // the submenu reaches it through this reference, like showSubmenuRef.
     var postfxStatusView: TextView? = null
     var postfxProgressView: ProgressBar? = null
+    // ReShade FX runtime list: structure signature (effect files +
+    // technique names + enabled flags) of the last dynamic list built;
+    // the poll rebuilds the submenu only when it changes, never on
+    // uniform-value changes (a rebuild mid-drag would drop the drag).
+    var reshadeListSignature: String? = null
+    var reshadePolling = false
     lateinit var postfxRowsRef: (LinearLayout) -> Unit
 
     // --- the two panels ---
@@ -2446,7 +2456,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         add(MenuEntry("players", MenuIconKind.GEAR_PLUS, getString(R.string.overlay_menu_controllers), "Configurar jogadores conectados"))
         add(MenuEntry("overlay", MenuIconKind.INFO, "Informações na tela", "FPS, RAM, FSR, NIS, CAS e GPU"))
         add(MenuEntry("graphics", MenuIconKind.MONITOR, "Imagem e gráficos", "FSR 1.0, CAS, NIS, resolução e filtros"))
-        add(MenuEntry("postfx", MenuIconKind.SPARKLE, "Pós-processamento", "ReShade: bloom, vibrância, cor e vinheta"))
+        add(MenuEntry("postfx", MenuIconKind.SPARKLE, "Pós-processamento", "ReShade: efeitos .fx com parâmetros"))
         add(MenuEntry("lsfg", MenuIconKind.TEXT_LSFG, "LSFG • Geração de quadros", "Multiplicador, desempenho e Flow Scale"))
         if (nativeStatesAvailable()) {
           add(MenuEntry("save", MenuIconKind.DOWNLOAD, getString(R.string.overlay_menu_save_state), "Salvar o progresso em um slot"))
@@ -2554,6 +2564,127 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         onDone = { runOnUiThread { refreshPostfxDownloadUi() } },
       )
     }
+
+    // Structure signature of a runtime effect list (effect files +
+    // technique names + enabled flags). Uniform values are excluded on
+    // purpose: a slider drag changes them, and rebuilding the submenu
+    // on every drag step would drop the drag.
+    fun reshadeSignature(list: JSONObject): String {
+      val sb = StringBuilder()
+      val effects = list.optJSONArray("effects") ?: return ""
+      for (ei in 0 until effects.length()) {
+        val effect = effects.optJSONObject(ei) ?: continue
+        sb.append(effect.optString("file")).append(':')
+        val techniques = effect.optJSONArray("techniques") ?: continue
+        for (ti in 0 until techniques.length()) {
+          val tech = techniques.optJSONObject(ti) ?: continue
+          sb.append(tech.optString("name")).append('=')
+            .append(if (tech.optBoolean("enabled", false)) '1' else '0').append(',')
+        }
+        sb.append(';')
+      }
+      return sb.toString()
+    }
+
+    // While the FX runtime is still compiling its effects, re-query the
+    // list once a second and rebuild the submenu when it appears (or
+    // its structure changes). Stops by itself when the submenu closes
+    // or the list is ready; the native rows stay usable meanwhile.
+    fun refreshPostfxRuntimeUi() {
+      if (selectedId != "postfx" || dialog?.isShowing != true) {
+        reshadePolling = false
+        return
+      }
+      val json = try { nativeReshadeList() } catch (e: UnsatisfiedLinkError) { null }
+      val list = try { json?.let { JSONObject(it) } } catch (e: Exception) { null }
+      if (list != null && list.optBoolean("ready", false)) {
+        reshadePolling = false
+        val effects = list.optJSONArray("effects")
+        if (effects != null && effects.length() > 0 &&
+            reshadeSignature(list) != reshadeListSignature) {
+          showSubmenuRef("postfx")
+        }
+        return
+      }
+      rightContent.postDelayed({ refreshPostfxRuntimeUi() }, 1000)
+    }
+    // Dynamic ReShade FX runtime rows: the real .fx techniques with
+    // their float uniforms, toggle then adjust (same pattern as
+    // NIS/CAS). Sliders apply live (JNI set on every step, preset
+    // saved once when the drag ends). Depth effects never reach this
+    // list: the native side hides them until depth is wired.
+    fun postfxRuntimeRows(container: LinearLayout, list: JSONObject) {
+      reshadeListSignature = reshadeSignature(list)
+      addQuickRow(container, quickSwitch(
+        "ReShade",
+        prefs.postfxEnabled,
+      ) { on ->
+        prefs.postfxEnabled = on
+        refreshGraphics()
+        showSubmenuRef("postfx")
+      }.view)
+      val effects = list.optJSONArray("effects") ?: return
+      for (ei in 0 until effects.length()) {
+        val effect = effects.optJSONObject(ei) ?: continue
+        val file = effect.optString("file")
+        addQuickRow(container, TextView(this).apply {
+          text = file
+          setTextColor(Color.rgb(155, 230, 154))
+          textSize = 14f
+          typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+          setPadding(dp(4), dp(10), dp(4), dp(2))
+        })
+        val techniques = effect.optJSONArray("techniques") ?: continue
+        for (ti in 0 until techniques.length()) {
+          val tech = techniques.optJSONObject(ti) ?: continue
+          val techName = tech.optString("name")
+          val enabled = tech.optBoolean("enabled", false)
+          addQuickRow(container, quickSwitch(
+            techName,
+            enabled,
+          ) { on ->
+            nativeReshadeSetTechnique(file, techName, on)
+            showSubmenuRef("postfx")
+          }.view)
+          val uniforms = tech.optJSONArray("uniforms") ?: continue
+          for (ui in 0 until uniforms.length()) {
+            val u = uniforms.optJSONObject(ui) ?: continue
+            val varName = u.optString("name")
+            val label = u.optString("label", varName)
+            val min = u.optDouble("min", 0.0).toFloat()
+            val max = u.optDouble("max", 1.0).toFloat()
+            val value = u.optDouble("value", min.toDouble()).toFloat()
+            if (max <= min) continue
+            val steps = 1000
+            val initial = (((value - min) / (max - min)) * steps).toInt().coerceIn(0, steps)
+            lateinit var sliderRow: SliderRow
+            sliderRow = makeSliderRow(
+              title = label,
+              initial = initial,
+              max = steps,
+              valueLabel = { "%.2f".format(java.util.Locale.US, min + (max - min) * it / steps) },
+              startLabel = "%.2f".format(java.util.Locale.US, min),
+              endLabel = "%.2f".format(java.util.Locale.US, max),
+              enabled = prefs.postfxEnabled && enabled,
+              onValueChange = {
+                nativeReshadeSetUniform(file, varName, min + (max - min) * it / steps)
+              },
+              onCommit = { _ -> nativeReshadeSavePreset() },
+              onDragStart = { setMenuDimmed(true, sliderRow.view) },
+              onDragEnd = { setMenuDimmed(false, null); nativeReshadeSavePreset() },
+            )
+            addQuickRow(container, sliderRow.view)
+          }
+        }
+      }
+      addQuickRow(container, TextView(this).apply {
+        text = "Efeitos ReShade (.fx) compilados pelo runtime. Efeitos de profundidade ficam escondidos até a ligação da profundidade. Os 4 efeitos nativos continuam como alternativa quando nenhum efeito do runtime está ativo."
+        setTextColor(Color.rgb(184, 232, 184))
+        textSize = 13f
+        setPadding(dp(4), dp(10), dp(4), dp(6))
+      })
+    }
+
     fun postfxRows(container: LinearLayout) {
       if (!ReshadeShaders.isInstalled(this)) {
         addQuickRow(container, TextView(this).apply {
@@ -2589,6 +2720,30 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
           startReshadeDownload()
         }
         return
+      }
+      // Installed: the FX runtime's dynamic list when it has effects.
+      // While it is still compiling, a loading note on top of the 4
+      // native effects (fallback, usable immediately); when the runtime
+      // has nothing to list, the native effects alone.
+      val reshadeJson = try { nativeReshadeList() } catch (e: UnsatisfiedLinkError) { null }
+      val reshadeObj = try { reshadeJson?.let { JSONObject(it) } } catch (e: Exception) { null }
+      if (reshadeObj != null && reshadeObj.optBoolean("ready", false) &&
+          (reshadeObj.optJSONArray("effects")?.length() ?: 0) > 0) {
+        postfxRuntimeRows(container, reshadeObj)
+        return
+      }
+      if (reshadeObj == null || reshadeObj.optBoolean("loading", false)) {
+        addQuickRow(container, TextView(this).apply {
+          text = "A carregar os efeitos ReShade…"
+          setTextColor(Color.rgb(155, 230, 154))
+          textSize = 14f
+          typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+          setPadding(dp(4), dp(6), dp(4), dp(6))
+        })
+        if (!reshadePolling) {
+          reshadePolling = true
+          container.postDelayed({ refreshPostfxRuntimeUi() }, 1000)
+        }
       }
       // Installed: the curated color-only effects, toggle then adjust (the
       // same pattern as NIS/CAS). They apply live; the master switch
@@ -2783,6 +2938,8 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       prefs.postfxContrast = 1.0f
       prefs.postfxTemperature = 0.0f
       prefs.postfxVignette = 0.0f
+      // Runtime effects too: all techniques off, uniforms to defaults.
+      try { nativeReshadeReset() } catch (e: UnsatisfiedLinkError) { }
       refreshGraphics()
       showSubmenu(selectedId)
     }
@@ -3324,6 +3481,16 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       vibrance: Boolean, vibranceStrength: Float,
       color: Boolean, saturation: Float, contrast: Float, temperature: Float, vignette: Float,
     )
+
+    /** ReShade FX runtime (native/reshade_hakux.cpp): the real .fx effects.
+     * list() returns the effects/techniques/uniforms as JSON, or null while
+     * the runtime does not exist yet. Depth effects are already excluded
+     * from the list (hidden until depth is wired). */
+    external fun nativeReshadeList(): String?
+    external fun nativeReshadeSetTechnique(effectFile: String, technique: String, enabled: Boolean)
+    external fun nativeReshadeSetUniform(effectFile: String, variable: String, value: Float)
+    external fun nativeReshadeSavePreset()
+    external fun nativeReshadeReset()
 
     /** NIS GPU state: ready, enabled, executed, reason, input/output dimensions, final path. */
     @JvmStatic

@@ -37,8 +37,13 @@ add_library(hakuxcore SHARED
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vsync.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vklayer.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vkdriver.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/reshade_hakux.cpp" # ReShade FX runtime bridge (round 2 wiring)
 )
-target_link_libraries(hakuxcore PRIVATE hakux_native hakux_hle SDL3::SDL3-shared android log)
+# The ReShade runtime headers use std::filesystem::u8path (removed in
+# C++20); the manager compiles as C++17 like the runtime itself.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/reshade_hakux.cpp"
+  PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(hakuxcore PRIVATE hakux_native hakux_hle nc_reshade SDL3::SDL3-shared android log)
 if(TARGET adrenotools)
   target_link_libraries(hakuxcore PRIVATE adrenotools)
   target_compile_definitions(hakuxcore PRIVATE NC_ADRENOTOOLS=1)

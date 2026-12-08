@@ -105,6 +105,10 @@ typedef struct HleVk {
     struct VolkDeviceTable t;   /* device-level entry points of `dev` (volk.h declares
                                  * only the struct tag, no typedef) */
     VkPhysicalDeviceProperties props;
+    VkPhysicalDeviceFeatures enabled_features; /* the 1.0 features actually
+                                 * enabled at vkCreateDevice (not the
+                                 * supported set): what the ReShade
+                                 * device_impl is told about the device */
     VkPhysicalDeviceMemoryProperties mem;
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_ahb_props;
     HleCaps caps;

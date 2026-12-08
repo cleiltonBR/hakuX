@@ -107,6 +107,23 @@ void nc_present_set_postfx(const HlePostFx *postfx)
     atomic_fetch_add_explicit(&g_postfx_gen, 1, memory_order_relaxed);
 }
 
+/* The master switch of the native post chain (also the master switch
+ * for the ReShade FX runtime: the runtime only renders while this is
+ * on; while it is off the native chain is off too). */
+bool nc_present_postfx_master(void)
+{
+    return g_postfx.enabled;
+}
+
+/* A ReShade runtime change (technique on/off, uniform move, reset)
+ * must redraw even a static frame, like any native postfx change:
+ * it goes through the same generation counter in the unchanged-key
+ * (bits 48-63). */
+void nc_present_note_reshade_change(void)
+{
+    atomic_fetch_add_explicit(&g_postfx_gen, 1, memory_order_relaxed);
+}
+
 void nc_present_set_lsfg(const char *path, int multiplier, bool performance, int flow_scale)
 {
     free(g_lsfg_dll_path);

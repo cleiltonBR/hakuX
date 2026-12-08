@@ -1,0 +1,581 @@
+/*
+ * hakuX <-> ReShade FX runtime bridge (round 2 wiring).
+ *
+ * The runtime is created when the HLE presenter's swapchain is created
+ * and destroyed before the swapchain's images go away. On every
+ * present, on_present() runs on each presented image (LSFG generated
+ * frames first, then the real frame) and the immediate command list is
+ * flushed waiting on that image's drawn semaphore; the present then
+ * waits on the semaphore the flush signals.
+ *
+ * Depth effects are hidden from the UI: they compile, but with no
+ * depth buffer wired they sample a 1x1 constant and would show wrong
+ * output. The scan below marks an effect file as depth-dependent when
+ * its source calls ReShade::GetLinearizedDepth() (or GetDepth(),
+ * which SMAA and Deband use only behind options that default off —
+ * those two are explicitly excepted).
+ */
+#include "native/reshade_hakux.h"
+
+#include "native/app/app.h"
+#include "hw/xbox/hle/host.h"
+#include "hw/xbox/hle/vk/vkdev.h"
+
+#include "runtime.hpp"
+#include "vulkan/vulkan_impl_device.hpp"
+#include "vulkan/vulkan_impl_swapchain.hpp"
+#include "vulkan/vulkan_impl_command_queue.hpp"
+#include "reshade_api.hpp"
+#include "glad/vulkan.h"
+
+#include <android/log.h>
+#include <jni.h>
+#include <cctype>
+#include <cstdio>
+#include <stdlib.h>
+#include <string.h>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+#define LOG_TAG "hakuX-reshade"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+/* The runtime's globals (reshade_bridge.cpp): the base path the
+ * runtime resolves its preset/config defaults against. */
+extern std::filesystem::path g_reshade_base_path;
+
+namespace {
+
+std::mutex g_mutex;
+
+/* Process-lifetime objects (device-level, survive swapchain swaps). */
+reshade::vulkan::device_impl *g_device = nullptr;
+reshade::vulkan::command_queue_impl *g_queue = nullptr;
+/* Swapchain-tied objects (recreated with every swapchain). */
+reshade::vulkan::object_data<VK_OBJECT_TYPE_SWAPCHAIN_KHR> *g_sc = nullptr;
+reshade::runtime *g_runtime = nullptr;
+VkSwapchainKHR g_current_sc = VK_NULL_HANDLE;
+bool g_runtime_failed = false; /* set when creation/init fails: do not retry every present */
+
+std::string g_shaders_dir; /* filesDir/reshade-shaders, from HAKUX_RESHADE_DIR */
+std::unordered_set<std::string> g_depth_effects; /* effect name stems that need depth */
+
+void *reshade_loader(const char *name)
+{
+    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(hle_host_vk_loader());
+    if (gipa == nullptr) return nullptr;
+    return reinterpret_cast<void *>(gipa(g_hvk.inst, name));
+}
+
+bool ensure_device(void)
+{
+    if (g_device != nullptr) return true;
+    if (!hle_vk_ready()) return false;
+
+    GladVulkanContext ctx = {};
+    if (!gladLoadVulkanContext(&ctx, g_hvk.phys, reshade_loader)) {
+        LOGE("gladLoadVulkanContext failed");
+        return false;
+    }
+    g_device = new reshade::vulkan::device_impl(
+        g_hvk.dev, g_hvk.phys, g_hvk.inst, ctx, g_hvk.enabled_features,
+        VK_API_VERSION_1_3);
+
+    uint32_t qfam_count = 0;
+    g_hvk.t.vkGetPhysicalDeviceQueueFamilyProperties(g_hvk.phys, &qfam_count, nullptr);
+    std::vector<VkQueueFamilyProperties> qfams(qfam_count);
+    g_hvk.t.vkGetPhysicalDeviceQueueFamilyProperties(g_hvk.phys, &qfam_count, qfams.data());
+    if (g_hvk.qfam >= qfam_count) {
+        LOGE("queue family %u out of range (%u)", g_hvk.qfam, qfam_count);
+        delete g_device;
+        g_device = nullptr;
+        return false;
+    }
+    g_queue = new reshade::vulkan::command_queue_impl(
+        g_device, g_hvk.qfam, qfams[g_hvk.qfam], g_hvk.queue);
+    LOGI("device/queue impls created (queue family %u)", g_hvk.qfam);
+    return true;
+}
+
+/* Scan the downloaded shader packs for depth-dependent effects.
+ * An effect file is depth-dependent when its source calls the depth
+ * intrinsics. SMAA and Deband are excepted: they only sample depth
+ * behind options that default off (predication / enable_depthbuffer),
+ * so they are safe to show. */
+void scan_depth_effects(const fs::path &shaders_root)
+{
+    g_depth_effects.clear();
+    std::error_code ec;
+    if (!fs::exists(shaders_root, ec)) return;
+    for (const auto &entry : fs::recursive_directory_iterator(shaders_root, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        const fs::path p = entry.path();
+        if (p.extension() != ".fx") continue;
+        const std::string stem = p.stem().string();
+        if (stem == "SMAA" || stem == "Deband") continue;
+        FILE *f = fopen(p.string().c_str(), "rb");
+        if (f == nullptr) continue;
+        std::string src;
+        char buf[8192];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) src.append(buf, n);
+        fclose(f);
+        if (src.find("GetLinearizedDepth") != std::string::npos ||
+            src.find("GetDepth(") != std::string::npos) {
+            g_depth_effects.insert(stem);
+            LOGI("depth effect hidden from UI: %s", stem.c_str());
+        }
+    }
+    LOGI("depth scan: %zu depth-dependent effect(s) in %s",
+         g_depth_effects.size(), shaders_root.string().c_str());
+}
+
+/* Write ReShade.ini (only when missing) so the runtime finds the
+ * downloaded packs and keeps its cache/preset inside the app's
+ * private storage. Returns the config path. */
+fs::path ensure_config(const fs::path &root)
+{
+    const fs::path shaders = root / "Shaders";
+    const fs::path cache = root / "cache";
+    const fs::path preset = root / "ReShadePreset.ini";
+    const fs::path config = root / "ReShade.ini";
+    std::error_code ec;
+    fs::create_directories(cache, ec);
+    if (!fs::exists(config, ec)) {
+        FILE *f = fopen(config.string().c_str(), "w");
+        if (f != nullptr) {
+            fprintf(f, "[GENERAL]\n");
+            fprintf(f, "EffectSearchPaths=%s\n", shaders.string().c_str());
+            fprintf(f, "IntermediateCachePath=%s\n", cache.string().c_str());
+            fprintf(f, "PresetPath=%s\n", preset.string().c_str());
+            fclose(f);
+            LOGI("wrote %s", config.string().c_str());
+        } else {
+            LOGW("could not write %s", config.string().c_str());
+        }
+    }
+    return config;
+}
+
+void destroy_runtime_locked(void)
+{
+    if (g_runtime != nullptr) {
+        /* on_reset destroys the effects (joins the worker threads,
+         * waits for the queue to go idle) before the swapchain's
+         * images — which the runtime's RTVs reference — are gone. */
+        g_runtime->on_reset();
+        delete g_runtime;
+        g_runtime = nullptr;
+    }
+    if (g_sc != nullptr) {
+        delete g_sc;
+        g_sc = nullptr;
+    }
+    g_current_sc = VK_NULL_HANDLE;
+}
+
+bool any_technique_enabled_locked(void)
+{
+    if (g_runtime == nullptr || g_runtime->is_loading()) return false;
+    bool any = false;
+    g_runtime->enumerate_techniques(nullptr, [&any](reshade::api::effect_runtime *rt,
+                                                    reshade::api::effect_technique tech) {
+        if (rt->get_technique_state(tech)) any = true;
+    });
+    return any;
+}
+
+std::string json_escape(const std::string &s)
+{
+    std::string out;
+    for (char c : s) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (static_cast<unsigned char>(c) < 0x20) {
+                char tmp[8];
+                snprintf(tmp, sizeof(tmp), "\\u%04x", c);
+                out += tmp;
+            } else {
+                out += c;
+            }
+        }
+    }
+    return out;
+}
+
+bool is_special_uniform(const std::string &name)
+{
+    std::string lower;
+    lower.reserve(name.size());
+    for (char c : name) lower += static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    return lower == "frametime" || lower == "framecount" ||
+           lower == "random" || lower == "pingpong";
+}
+
+} /* namespace */
+
+extern "C" {
+
+void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
+                                const struct VkSwapchainCreateInfoKHR *ci)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (sc == VK_NULL_HANDLE || ci == nullptr) return;
+    if (g_runtime != nullptr && sc == g_current_sc) return; /* already wired */
+
+    /* A new swapchain: the old runtime's RTVs reference the old
+     * images, which are already gone (or going). Tear it down first. */
+    destroy_runtime_locked();
+    g_runtime_failed = false;
+
+    const char *dir = getenv("HAKUX_RESHADE_DIR");
+    if (dir == nullptr || dir[0] == '\0') {
+        LOGW("HAKUX_RESHADE_DIR not set: runtime not created (native chain stays active)");
+        g_runtime_failed = true;
+        return;
+    }
+    g_shaders_dir = dir;
+    const fs::path root(g_shaders_dir);
+    std::error_code ec;
+    if (!fs::is_directory(root / "Shaders", ec)) {
+        LOGW("shaders not installed yet (%s): runtime not created",
+             (root / "Shaders").string().c_str());
+        g_runtime_failed = true;
+        return;
+    }
+
+    if (!ensure_device()) {
+        g_runtime_failed = true;
+        return;
+    }
+
+    /* The runtime reads its config (and preset) at construction. */
+    g_reshade_base_path = root;
+    const fs::path config = ensure_config(root);
+    scan_depth_effects(root / "Shaders");
+
+    g_sc = new reshade::vulkan::object_data<VK_OBJECT_TYPE_SWAPCHAIN_KHR>(
+        g_device, sc, *ci, nullptr);
+    /* _back_buffers is never filled by the vendored swapchain impl
+     * (upstream's hook code did that); fill it from the swapchain. */
+    uint32_t count = 0;
+    if (g_hvk.t.vkGetSwapchainImagesKHR(g_hvk.dev, sc, &count, nullptr) != VK_SUCCESS ||
+        count == 0) {
+        LOGE("vkGetSwapchainImagesKHR count failed");
+        destroy_runtime_locked();
+        g_runtime_failed = true;
+        return;
+    }
+    g_sc->_back_buffers.resize(count);
+    if (g_hvk.t.vkGetSwapchainImagesKHR(g_hvk.dev, sc, &count, g_sc->_back_buffers.data()) != VK_SUCCESS) {
+        LOGE("vkGetSwapchainImagesKHR failed");
+        destroy_runtime_locked();
+        g_runtime_failed = true;
+        return;
+    }
+    g_sc->_back_buffers.resize(count);
+
+    g_runtime = new reshade::runtime(g_sc, g_queue, config, false);
+    if (!g_runtime->on_init()) {
+        LOGE("runtime on_init failed: native chain stays active");
+        destroy_runtime_locked();
+        g_runtime_failed = true;
+        return;
+    }
+    g_current_sc = sc;
+    LOGI("runtime created for swapchain %p (%u back buffers, shaders %s)",
+         (void *)sc, count, g_shaders_dir.c_str());
+}
+
+void reshade_hakux_on_swapchain_gone(void)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    destroy_runtime_locked();
+    /* Device/queue impls live on: they are device-level and the next
+     * swapchain reuses them. */
+}
+
+bool reshade_hakux_active(void)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_runtime == nullptr || g_runtime_failed) return false;
+    if (!nc_present_postfx_master()) return false;
+    return any_technique_enabled_locked();
+}
+
+bool reshade_hakux_present_image(uint32_t image_index, uint64_t drawn_sem,
+                                 uint64_t *out_wait_sem)
+{
+    if (out_wait_sem == nullptr) return false;
+    *out_wait_sem = drawn_sem;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_runtime == nullptr || g_runtime_failed) return false;
+    if (!nc_present_postfx_master()) return false;
+    if (!any_technique_enabled_locked()) return false;
+
+    /* One current back buffer per on_present() call: the runtime
+     * renders into the image at _swap_index. */
+    if (image_index >= g_sc->_back_buffers.size()) return false;
+    g_sc->_swap_index = image_index;
+    g_runtime->on_present();
+
+    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSemaphore wait = reinterpret_cast<VkSemaphore>(drawn_sem);
+    VkSubmitInfo info = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    info.waitSemaphoreCount = 1;
+    info.pWaitSemaphores = &wait;
+    info.pWaitDstStageMask = &stage;
+    /* The flush submits the immediate command list waiting on
+     * drawn_sem, then rewrites this info in place to wait on the
+     * semaphore it signals. When it rendered nothing (_has_commands
+     * false) it returns without submitting or rewriting. */
+    g_queue->flush_immediate_command_list(&info);
+    if (info.pWaitSemaphores == nullptr || info.pWaitSemaphores[0] == wait) {
+        return false; /* runtime rendered nothing: present on drawn_sem */
+    }
+    *out_wait_sem = reinterpret_cast<uint64_t>(info.pWaitSemaphores[0]);
+    return true;
+}
+
+char *reshade_hakux_list_json(void)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_runtime == nullptr || g_runtime_failed) return nullptr;
+
+    const bool loading = g_runtime->is_loading();
+    std::string json = "{\"ready\":";
+    json += (!loading ? "true" : "false");
+    json += ",\"loading\":";
+    json += (loading ? "true" : "false");
+    json += ",\"active\":";
+    json += (any_technique_enabled_locked() ? "true" : "false");
+    json += ",\"effects\":[";
+
+    /* Group techniques by effect file, first-seen order. Depth
+     * effects are skipped entirely (hidden until depth is wired). */
+    struct Uniform { std::string name, label; float minv, maxv, value; };
+    struct Technique { std::string name; bool enabled; std::vector<Uniform> uniforms; };
+    struct Effect { std::string file; std::vector<Technique> techniques; };
+    std::vector<Effect> effects;
+
+    if (!loading) {
+        g_runtime->enumerate_techniques(nullptr,
+            [&](reshade::api::effect_runtime *rt, reshade::api::effect_technique tech) {
+                char effect_name[256] = {};
+                rt->get_technique_effect_name(tech, effect_name);
+                const std::string effect(effect_name);
+                /* Depth effects stay hidden. */
+                const std::string stem = fs::path(effect).stem().string();
+                if (g_depth_effects.count(stem) != 0) return;
+                char tech_name[256] = {};
+                rt->get_technique_name(tech, tech_name);
+                Technique t;
+                t.name = tech_name;
+                t.enabled = rt->get_technique_state(tech);
+                rt->enumerate_uniform_variables(effect.c_str(),
+                    [&](reshade::api::effect_runtime *urt, reshade::api::effect_uniform_variable var) {
+                        reshade::api::format base = reshade::api::format::unknown;
+                        uint32_t rows = 0, cols = 0;
+                        urt->get_uniform_variable_type(var, &base, &rows, &cols);
+                        if (base != reshade::api::format::r32_float || rows != 1 || cols != 1) return;
+                        char vname[256] = {};
+                        urt->get_uniform_variable_name(var, vname);
+                        const std::string name(vname);
+                        if (is_special_uniform(name)) return;
+                        char label[256] = {};
+                        size_t label_size = sizeof(label);
+                        if (!urt->get_annotation_string_from_uniform_variable(var, "ui_label", label, &label_size) ||
+                            label[0] == '\0') return;
+                        char ui_type[64] = {};
+                        size_t ui_type_size = sizeof(ui_type);
+                        if (urt->get_annotation_string_from_uniform_variable(var, "ui_type", ui_type, &ui_type_size) &&
+                            ui_type[0] != '\0' &&
+                            std::string(ui_type) != "slider" && std::string(ui_type) != "drag") return;
+                        float minv = 0.0f, maxv = 1.0f;
+                        urt->get_annotation_float_from_uniform_variable(var, "ui_min", &minv, 1);
+                        urt->get_annotation_float_from_uniform_variable(var, "ui_max", &maxv, 1);
+                        float value = 0.0f;
+                        urt->get_uniform_value_float(var, &value, 1);
+                        t.uniforms.push_back({ name, label, minv, maxv, value });
+                    });
+                for (auto &e : effects) {
+                    if (e.file == effect) { e.techniques.push_back(std::move(t)); return; }
+                }
+                Effect e;
+                e.file = effect;
+                e.techniques.push_back(std::move(t));
+                effects.push_back(std::move(e));
+            });
+    }
+
+    bool first_effect = true;
+    for (const auto &e : effects) {
+        if (!first_effect) json += ",";
+        first_effect = false;
+        json += "{\"file\":\"" + json_escape(e.file) + "\",\"techniques\":[";
+        bool first_tech = true;
+        for (const auto &t : e.techniques) {
+            if (!first_tech) json += ",";
+            first_tech = false;
+            json += "{\"name\":\"" + json_escape(t.name) + "\",\"enabled\":";
+            json += (t.enabled ? "true" : "false");
+            json += ",\"uniforms\":[";
+            bool first_u = true;
+            for (const auto &u : t.uniforms) {
+                if (!first_u) json += ",";
+                first_u = false;
+                char tmp[256];
+                snprintf(tmp, sizeof(tmp), "\"min\":%g,\"max\":%g,\"value\":%g",
+                         u.minv, u.maxv, u.value);
+                json += "{\"name\":\"" + json_escape(u.name) + "\",\"label\":\"" +
+                        json_escape(u.label) + "\"," + tmp + "}";
+            }
+            json += "]}";
+        }
+        json += "]}";
+    }
+    json += "]}";
+    return strdup(json.c_str());
+}
+
+void reshade_hakux_set_technique(const char *effect_file,
+                                 const char *technique, bool enabled)
+{
+    if (effect_file == nullptr || technique == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_runtime == nullptr || g_runtime->is_loading()) return;
+    reshade::api::effect_technique tech = g_runtime->find_technique(effect_file, technique);
+    if (tech.handle == 0) {
+        /* The runtime may report the effect with a path prefix; retry
+         * with the bare file stem. */
+        const std::string stem = fs::path(effect_file).stem().string();
+        if (stem != effect_file)
+            tech = g_runtime->find_technique(stem.c_str(), technique);
+    }
+    if (tech.handle == 0) {
+        LOGW("technique not found: %s / %s", effect_file, technique);
+        return;
+    }
+    g_runtime->set_technique_state(tech, enabled);
+    g_runtime->save_current_preset();
+    nc_present_note_reshade_change();
+    LOGI("technique %s / %s -> %s", effect_file, technique, enabled ? "on" : "off");
+}
+
+void reshade_hakux_set_uniform(const char *effect_file,
+                               const char *variable, float value)
+{
+    if (effect_file == nullptr || variable == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_runtime == nullptr || g_runtime->is_loading()) return;
+    reshade::api::effect_uniform_variable var =
+        g_runtime->find_uniform_variable(effect_file, variable);
+    if (var.handle == 0) {
+        const std::string stem = fs::path(effect_file).stem().string();
+        if (stem != effect_file)
+            var = g_runtime->find_uniform_variable(stem.c_str(), variable);
+    }
+    if (var.handle == 0) {
+        LOGW("uniform not found: %s / %s", effect_file, variable);
+        return;
+    }
+    g_runtime->set_uniform_value_float(var, value);
+    /* No preset save here: sliders call this on every drag step. The
+     * UI saves once when the drag ends (reshade_hakux_save_preset). */
+    nc_present_note_reshade_change();
+}
+
+void reshade_hakux_save_preset(void)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_runtime == nullptr || g_runtime->is_loading()) return;
+    g_runtime->save_current_preset();
+}
+
+void reshade_hakux_reset(void)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_runtime == nullptr || g_runtime->is_loading()) return;
+    g_runtime->enumerate_techniques(nullptr,
+        [](reshade::api::effect_runtime *rt, reshade::api::effect_technique tech) {
+            rt->set_technique_state(tech, false);
+            char effect_name[256] = {};
+            rt->get_technique_effect_name(tech, effect_name);
+            rt->enumerate_uniform_variables(effect_name,
+                [](reshade::api::effect_runtime *urt, reshade::api::effect_uniform_variable var) {
+                    urt->reset_uniform_value(var);
+                });
+        });
+    g_runtime->save_current_preset();
+    nc_present_note_reshade_change();
+    LOGI("all techniques disabled, uniforms reset to defaults");
+}
+
+} /* extern "C" */
+
+/* ---- JNI: NativeCoreActivity companion object ---- */
+
+extern "C" {
+
+JNIEXPORT jstring JNICALL
+Java_com_rfandango_haku_1x_NativeCoreActivity_nativeReshadeList(JNIEnv *env, jclass)
+{
+    char *json = reshade_hakux_list_json();
+    if (json == nullptr) return nullptr;
+    jstring out = env->NewStringUTF(json);
+    free(json);
+    return out;
+}
+
+JNIEXPORT void JNICALL
+Java_com_rfandango_haku_1x_NativeCoreActivity_nativeReshadeSetTechnique(
+    JNIEnv *env, jclass, jstring effect_file, jstring technique, jboolean enabled)
+{
+    if (effect_file == nullptr || technique == nullptr) return;
+    const char *ef = env->GetStringUTFChars(effect_file, nullptr);
+    const char *tn = env->GetStringUTFChars(technique, nullptr);
+    if (ef != nullptr && tn != nullptr)
+        reshade_hakux_set_technique(ef, tn, enabled == JNI_TRUE);
+    if (ef != nullptr) env->ReleaseStringUTFChars(effect_file, ef);
+    if (tn != nullptr) env->ReleaseStringUTFChars(technique, tn);
+}
+
+JNIEXPORT void JNICALL
+Java_com_rfandango_haku_1x_NativeCoreActivity_nativeReshadeSetUniform(
+    JNIEnv *env, jclass, jstring effect_file, jstring variable, jfloat value)
+{
+    if (effect_file == nullptr || variable == nullptr) return;
+    const char *ef = env->GetStringUTFChars(effect_file, nullptr);
+    const char *vn = env->GetStringUTFChars(variable, nullptr);
+    if (ef != nullptr && vn != nullptr)
+        reshade_hakux_set_uniform(ef, vn, value);
+    if (ef != nullptr) env->ReleaseStringUTFChars(effect_file, ef);
+    if (vn != nullptr) env->ReleaseStringUTFChars(variable, vn);
+}
+
+JNIEXPORT void JNICALL
+Java_com_rfandango_haku_1x_NativeCoreActivity_nativeReshadeSavePreset(JNIEnv *, jclass)
+{
+    reshade_hakux_save_preset();
+}
+
+JNIEXPORT void JNICALL
+Java_com_rfandango_haku_1x_NativeCoreActivity_nativeReshadeReset(JNIEnv *, jclass)
+{
+    reshade_hakux_reset();
+}
+
+} /* extern "C" */

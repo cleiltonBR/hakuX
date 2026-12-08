@@ -3,8 +3,10 @@
 # third_party/reshade/README.md for the subset, the patches and the licenses.
 #
 # Round 1: the target builds; it is not wired to anything yet (no runtime
-# is created, nothing links it). The v1 native post-processing chain stays
-# the active one until round 2 links the runtime in and drives it.
+# is created, nothing links it). Round 2 wires it in: native/reshade_hakux.cpp
+# (the manager) links this target into hakuxcore and drives the runtime
+# from the present. The v1 native post-processing chain stays the fallback
+# while the runtime has no technique enabled.
 set(NC_RESHADE "${NC_REPO}/third_party/reshade")
 
 add_library(nc_reshade STATIC
@@ -36,7 +38,9 @@ add_library(nc_reshade STATIC
 )
 # The HakuX-owned bridge (logcat log, path globals, resource/command stubs
 # for the Windows-only parts that are not vendored).
-target_include_directories(nc_reshade PRIVATE
+# PUBLIC: the HakuX manager (native/reshade_hakux.cpp, round 2) includes
+# the runtime's headers through this target, so hakuxcore inherits them.
+target_include_directories(nc_reshade PUBLIC
   ${NC_RESHADE}/source
   ${NC_RESHADE}/include
   ${NC_RESHADE}/res

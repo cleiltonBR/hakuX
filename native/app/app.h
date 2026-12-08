@@ -40,6 +40,11 @@ void nc_present_set_nis(bool on, float sharpness);
 /* ReShade-style post-processing (swapchain.h HlePostFx): the whole struct
  * at once, from the quick menu's JNI setter and the postfx_*= launch args. */
 void nc_present_set_postfx(const HlePostFx *postfx);
+/* The master switch of the post chain (native and ReShade runtime alike). */
+bool nc_present_postfx_master(void);
+/* A ReShade runtime change (technique/uniform/reset): force a redraw
+ * of even a static frame, through the unchanged-key generation. */
+void nc_present_note_reshade_change(void);
 /* Lossless Scaling shader resources and generation tuning, loaded once Vulkan is ready. */
 void nc_present_set_lsfg(const char *path, int multiplier, bool performance, int flow_scale);
 /* Frames the title presented per second over the last half second, their

@@ -645,6 +645,9 @@ int hle_vk_init(void)
     f.features.textureCompressionBC = q.features.textureCompressionBC;
     f.features.samplerAnisotropy = c->aniso;
     f.features.occlusionQueryPrecise = c->occl_precise;
+    /* The 1.0 features actually enabled (not merely supported): the
+     * ReShade device_impl gets exactly this set. */
+    g_hvk.enabled_features = f.features;
     f_vids.pNext = NULL;
     f_vids.vertexInputDynamicState = VK_TRUE;
     tail = v13 ? (VkBaseOutStructure *)&f13 : (VkBaseOutStructure *)&f;

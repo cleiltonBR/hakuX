@@ -655,6 +655,13 @@ EXPORT int SDL_main(int argc, char *argv[])
         if (!strncmp(argv[i], "texdump_format=", 15) && argv[i][15]) {
             setenv("HAKUX_TEXTURE_DUMP_FORMAT", argv[i] + 15, 1);
         }
+        /* ReShade FX runtime: the folder holding the downloaded shader
+         * packs (filesDir/reshade-shaders). The runtime is created
+         * from it when the swapchain is created. */
+        if (!strncmp(argv[i], "reshade_dir=", 12) && argv[i][12]) {
+            setenv("HAKUX_RESHADE_DIR", argv[i] + 12, 1);
+            nc_log("hakuX-app", "ReShade shader folder: %s", argv[i] + 12);
+        }
         if (!strcmp(argv[i], "padinput=sdl")) {
             g_sdl_pads = true;
         }
