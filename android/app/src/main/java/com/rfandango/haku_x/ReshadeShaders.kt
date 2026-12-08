@@ -35,7 +35,7 @@ object ReshadeShaders {
 
   private val PACKS = listOf(
     Pack("Standard effects", "https://github.com/crosire/reshade-shaders/archive/slim.zip", "Shaders/LUT.fx"),
-    Pack("SweetFX", "https://github.com/CeeJayDK/SweetFX/archive/master.zip", "Shaders/Vibrance.fx"),
+    Pack("SweetFX", "https://github.com/CeeJayDK/SweetFX/archive/master.zip", "Shaders/SweetFX/Vibrance.fx"),
     Pack("Legacy effects", "https://github.com/crosire/reshade-shaders/archive/legacy.zip", "Shaders/Bloom.fx"),
   )
 
@@ -61,6 +61,15 @@ object ReshadeShaders {
     return PACKS.all { File(root, it.marker).isFile }
   }
 
+  /** Best-effort check whether a failure message points to a network problem. */
+  private fun isNetworkError(message: String): Boolean {
+    val m = message.lowercase()
+    return m.contains("http ") || m.contains("unknownhost") || m.contains("connect") ||
+      m.contains("socket") || m.contains("timeout") || m.contains("timed out") ||
+      m.contains("resolve") || m.contains("network") || m.contains("ssl") ||
+      m.contains("econnrefused") || m.contains("ehostunreach")
+  }
+
   /** One-line PT-BR status for the quick menu's download UI. */
   fun progressText(): String = when (state) {
     State.DOWNLOADING -> {
@@ -70,7 +79,11 @@ object ReshadeShaders {
         else "%.1f MB".format(downloadedMB)
       "$phase $where — $mb"
     }
-    State.FAILED -> "Falha ao baixar os shaders. Verifique a sua internet e tente de novo."
+    State.FAILED -> {
+      val e = error
+      if (e != null && !isNetworkError(e)) "Falha: $e"
+      else "Falha ao baixar os shaders. Verifique a sua internet e tente de novo."
+    }
     State.INSTALLED -> "Shaders do ReShade instalados."
     State.NOT_STARTED -> "Os shaders do ReShade serão baixados automaticamente."
   }
