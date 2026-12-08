@@ -407,6 +407,20 @@ bool any_technique_enabled_locked(void)
     return any;
 }
 
+size_t technique_count_locked(void)
+{
+    if (g_runtime == nullptr || g_runtime->is_loading()) return 0;
+    size_t count = 0;
+    /* See any_technique_enabled_locked: call the template overloads
+     * through the base interface (the concrete class hides them). */
+    reshade::api::effect_runtime *rt = g_runtime;
+    rt->enumerate_techniques(nullptr, [&count](reshade::api::effect_runtime *,
+                                               reshade::api::effect_technique) {
+        ++count;
+    });
+    return count;
+}
+
 std::string json_escape(const std::string &s)
 {
     std::string out;
@@ -606,7 +620,17 @@ bool reshade_hakux_active(void)
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_runtime == nullptr || g_runtime_failed) return false;
     if (!nc_present_postfx_master()) return false;
-    return any_technique_enabled_locked();
+    if (any_technique_enabled_locked()) return true;
+    /* The runtime is born with zero techniques and they are only
+     * loaded inside on_present() (the first load happens on the
+     * runtime's frame 0); with zero techniques this would stay false
+     * forever, on_present would never run and the list would stay
+     * "sem_efeitos" forever. Let the HLE call present_image while
+     * the runtime is loading or still has no technique at all. Once
+     * loaded, with techniques and none enabled, this goes back to
+     * false and the native chain (Bloom etc.) keeps running. */
+    if (g_runtime->is_loading()) return true;
+    return technique_count_locked() == 0;
     } catch (const std::exception &e) {
         static std::atomic<bool> logged(false);
         if (!logged.exchange(true))
@@ -629,13 +653,18 @@ bool reshade_hakux_present_image(uint32_t image_index, uint64_t drawn_sem,
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_runtime == nullptr || g_runtime_failed) return false;
     if (!nc_present_postfx_master()) return false;
-    if (!any_technique_enabled_locked()) return false;
 
     /* One current back buffer per on_present() call: the runtime
      * renders into the image at _swap_index. */
     if (image_index >= g_sc->_back_buffers.size()) return false;
     g_sc->_swap_index = image_index;
+    /* The first effect load only happens inside on_present() (the
+     * runtime's frame 0); with zero techniques the enabled check
+     * below would bar this call forever and the list would never be
+     * filled. Call on_present() first; the check still runs after
+     * it, skipping the flush when the runtime rendered nothing. */
     g_runtime->on_present();
+    if (!any_technique_enabled_locked()) return false;
 
     VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSemaphore wait = reinterpret_cast<VkSemaphore>(drawn_sem);
