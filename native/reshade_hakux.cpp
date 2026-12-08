@@ -89,7 +89,43 @@ static GLADapiproc reshade_loader(const char *name)
 {
     auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(hle_host_vk_loader());
     if (gipa == nullptr) return nullptr;
-    return reinterpret_cast<GLADapiproc>(gipa(g_hvk.inst, name));
+    GLADapiproc proc = reinterpret_cast<GLADapiproc>(gipa(g_hvk.inst, name));
+    if (proc != nullptr) return proc;
+    /* Turnip's vkGetInstanceProcAddr (past the Android loader) returns
+     * NULL for some global entry points when called with a valid
+     * instance — the same calls succeed with a NULL instance, which is
+     * how volk (used by the HLE itself) resolves them. Per the Vulkan
+     * spec, vkGetInstanceProcAddr(NULL, ...) must return the global
+     * commands, and returns NULL for anything else, so this can only
+     * rescue global/instance entry points, never device ones. */
+    return reinterpret_cast<GLADapiproc>(gipa(VK_NULL_HANDLE, name));
+}
+
+/* Probe how the driver's vkGetInstanceProcAddr answers for the entry
+ * points glad needs first, with the instance and with NULL: the HLE
+ * resolves the global ones with a NULL instance (volk), and Turnip's
+ * gipa is known to answer NULL for some of them when called with a
+ * valid instance. Logged before the glad load, so the next device log
+ * points at the exact entry point if the load still fails. */
+static void log_loader_probes(void)
+{
+    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(hle_host_vk_loader());
+    if (gipa == nullptr) {
+        LOGW("loader probes: no vkGetInstanceProcAddr");
+        return;
+    }
+    static const char *const names[] = {
+        "vkEnumerateInstanceVersion",
+        "vkEnumerateInstanceExtensionProperties",
+        "vkEnumerateDeviceExtensionProperties",
+        "vkGetPhysicalDeviceProperties",
+    };
+    for (const char *name : names) {
+        void *with_inst = reinterpret_cast<void *>(gipa(g_hvk.inst, name));
+        void *with_null = reinterpret_cast<void *>(gipa(VK_NULL_HANDLE, name));
+        LOGI("loader probe %s: with-instance=%s with-null=%s",
+             name, with_inst ? "ok" : "NULL", with_null ? "ok" : "NULL");
+    }
 }
 
 /* The queue family properties (the command_queue_impl needs them:
@@ -118,11 +154,15 @@ bool ensure_device(void)
     if (g_device != nullptr) return true;
     if (!hle_vk_ready()) return false;
 
+    log_loader_probes();
     GladVulkanContext ctx = {};
     if (!gladLoadVulkanContext(&ctx, g_hvk.phys, reshade_loader)) {
-        LOGE("gladLoadVulkanContext failed");
+        LOGE("gladLoadVulkanContext failed (glad version flags 1.0=%d 1.1=%d 1.2=%d 1.3=%d)",
+             ctx.VERSION_1_0, ctx.VERSION_1_1, ctx.VERSION_1_2, ctx.VERSION_1_3);
         return false;
     }
+    LOGI("glad loaded (version flags 1.0=%d 1.1=%d 1.2=%d 1.3=%d)",
+         ctx.VERSION_1_0, ctx.VERSION_1_1, ctx.VERSION_1_2, ctx.VERSION_1_3);
     g_device = new reshade::vulkan::device_impl(
         g_hvk.dev, g_hvk.phys, g_hvk.inst, ctx, g_hvk.enabled_features,
         VK_API_VERSION_1_3);
