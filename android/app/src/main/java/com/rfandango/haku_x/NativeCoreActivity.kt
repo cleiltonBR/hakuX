@@ -2068,6 +2068,10 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     // the dynamic list: the poll rebuilds the submenu when the list
     // finally appears (or fails for good).
     var reshadeWaiting = false
+    // True while "Atualizar lista de efeitos" is retrying the runtime
+    // creation: the status line shows a transient state until the
+    // retry returns and the submenu is rebuilt with the fresh status.
+    var reshadeRetrying = false
     lateinit var postfxRowsRef: (LinearLayout) -> Unit
 
     // --- the two panels ---
@@ -2760,11 +2764,24 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       val dynamicReady = reshadeObj != null && reshadeObj.optBoolean("ready", false) &&
           (reshadeObj.optJSONArray("effects")?.length() ?: 0) > 0
       if (!dynamicReady) {
+        // The native list JSON carries the failure reason ("detail"):
+        // show it, so the next test says why the runtime did not load
+        // without needing a log.
+        val reshadeDetail = reshadeObj?.optString("detail", "")
+        val detailText = when (reshadeDetail) {
+          "dir_nao_configurado" -> " (pasta não configurada)"
+          "shaders_nao_instalados" -> " (shaders não instalados)"
+          "dispositivo" -> " (dispositivo Vulkan)"
+          "swapchain_imagens" -> " (imagens da tela)"
+          "on_init" -> " (falha ao iniciar os efeitos)"
+          else -> ""
+        }
         val statusText = when {
+          reshadeRetrying -> "A tentar criar o runtime ReShade…"
           reshadeObj == null -> "Lista de efeitos indisponível nesta build."
           reshadeStatus == "carregando" -> "A carregar os efeitos ReShade…"
-          reshadeStatus == "nao_criado" -> "Runtime ReShade ainda não carregado — toque em “Atualizar lista” para tentar de novo."
-          reshadeStatus == "falhou" -> "Runtime ReShade não carregou — toque em “Atualizar lista” para tentar de novo."
+          reshadeStatus == "nao_criado" -> "Runtime ReShade ainda não carregado$detailText — toque em “Atualizar lista” para tentar de novo."
+          reshadeStatus == "falhou" -> "Runtime ReShade não carregou$detailText — toque em “Atualizar lista” para tentar de novo."
           reshadeStatus == "sem_efeitos" -> "Nenhum efeito ReShade encontrado — toque em “Atualizar lista” para recarregar."
           else -> "A carregar os efeitos ReShade…"
         }
@@ -2793,9 +2810,19 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         reshadeWaiting = false
       }
       addQuickRow(container, quickAction("Atualizar lista de efeitos") {
-        try { nativeReshadeRetryCreate() } catch (e: UnsatisfiedLinkError) { }
-        try { nativeReshadeReloadEffects() } catch (e: UnsatisfiedLinkError) { }
+        // Retry only: reload_effects() needs an existing runtime (it
+        // returns false with none) and refuses while one is loading,
+        // so calling it here could only destroy a runtime the retry
+        // just created. Show a transient state while the retry runs,
+        // then rebuild: the poll takes over while the list is
+        // "carregando".
+        reshadeRetrying = true
         showSubmenuRef("postfx")
+        container.postDelayed({
+          try { nativeReshadeRetryCreate() } catch (e: UnsatisfiedLinkError) { }
+          reshadeRetrying = false
+          showSubmenuRef("postfx")
+        }, 100)
       })
       addQuickRow(container, quickAction("Baixar shaders novamente") {
         startReshadeDownload()

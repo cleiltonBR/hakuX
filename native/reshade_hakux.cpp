@@ -27,6 +27,7 @@
 #include "vulkan/vulkan_impl_device.hpp"
 #include "vulkan/vulkan_impl_swapchain.hpp"
 #include "vulkan/vulkan_impl_command_queue.hpp"
+#include "vulkan/vulkan_impl_type_convert.hpp"
 #include "reshade_api.hpp"
 #include "glad/vulkan.h"
 
@@ -211,6 +212,14 @@ void destroy_runtime_locked(void)
         g_runtime = nullptr;
     }
     if (g_sc != nullptr) {
+        /* Undo the swapchain-image registration done in on_swapchain:
+         * the images go away with the swapchain, and a new swapchain
+         * may reuse the handles. Runs while the images still exist
+         * (on_swapchain_gone is called before vkDestroySwapchainKHR). */
+        if (g_device != nullptr) {
+            for (VkImage image : g_sc->_back_buffers)
+                g_device->unregister_object<VK_OBJECT_TYPE_IMAGE>(image);
+        }
         delete g_sc;
         g_sc = nullptr;
     }
@@ -339,6 +348,31 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
         return;
     }
     g_sc->_back_buffers.resize(count);
+
+    /* The vendored ReShade device impl only knows images it created
+     * itself: get_resource_desc() and create_resource_view() look the
+     * image up by private data and return a zero desc / false for
+     * anything else. Swapchain images are created by the driver, so
+     * register them here with their real create info — without this,
+     * on_init() sees a 0x0 back buffer and fails every time
+     * (and create_resource_view would fail the same way right after). */
+    for (VkImage image : g_sc->_back_buffers) {
+        reshade::vulkan::object_data<VK_OBJECT_TYPE_IMAGE> data;
+        data.create_info = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        data.create_info.imageType = VK_IMAGE_TYPE_2D;
+        data.create_info.format = ci->imageFormat;
+        data.create_info.extent = { ci->imageExtent.width, ci->imageExtent.height, 1 };
+        data.create_info.mipLevels = 1;
+        data.create_info.arrayLayers = ci->imageArrayLayers;
+        data.create_info.samples = VK_SAMPLE_COUNT_1_BIT;
+        data.create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        data.create_info.usage = ci->imageUsage;
+        data.create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        data.create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        g_device->register_object<VK_OBJECT_TYPE_IMAGE>(image, std::move(data));
+    }
+    LOGI("registered %u swapchain image(s) with the ReShade device (%ux%u, format %d)",
+         count, ci->imageExtent.width, ci->imageExtent.height, (int)ci->imageFormat);
 
     g_runtime = new reshade::runtime(g_sc, g_queue, config, false);
     if (!g_runtime->on_init()) {

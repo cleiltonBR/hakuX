@@ -595,6 +595,10 @@ int hle_vk_init(void)
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
         .synchronization2 = VK_TRUE, .dynamicRendering = VK_TRUE,
         .pipelineCreationCacheControl = c->cache_control,
+        /* ReShade's device impl stores per-object data with
+         * vkSetPrivateData: the feature must be enabled for that to
+         * be valid usage (guarded by the queried support). */
+        .privateData = q13.privateData,
         /* SPIR-V 1.6: glslang makes a discard a demote */
         .shaderDemoteToHelperInvocation = q13.shaderDemoteToHelperInvocation };
     VkPhysicalDeviceVulkan12Features f12 = {
