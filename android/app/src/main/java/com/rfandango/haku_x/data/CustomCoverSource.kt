@@ -24,22 +24,24 @@ object CustomCoverSource {
   private const val MANIFEST_URL = "https://raw.githubusercontent.com/cleiltonBR/HakuX-X1-Covers-3D/main/manifest.json"
   private const val MANIFEST_TTL_MS = 24L * 60 * 60 * 1000
 
-  /** Resolves one game against the shared manifest; the manifest itself is cached for 24 hours. */
+  /**
+   * Resolves one game against the shared manifest; the manifest itself is cached for 24 hours.
+   * The match ignores everything that varies between the disc's own title and the name a
+   * cover collection files it under (see [matchKey]), so a game downloaded later matches
+   * without a per-game alias.
+   */
   fun resolveUrl(context: Context, gameTitle: String): String? {
     val wanted = matchKey(gameTitle)
     if (wanted.isBlank()) return null
     val manifest = loadManifest(context) ?: return null
     val covers = manifest.optJSONObject("covers") ?: return null
     val keys = covers.keys()
-    var regionlessMatch: String? = null
     while (keys.hasNext()) {
       val title = keys.next()
-      val key = matchKey(title)
       val value = covers.optString(title).takeIf { it.startsWith("https://raw.githubusercontent.com/") } ?: continue
-      if (key == wanted) return value
-      if (regionlessMatch == null && key.removeRegion() == wanted.removeRegion()) regionlessMatch = value
+      if (matchKey(title) == wanted) return value
     }
-    return regionlessMatch
+    return null
   }
 
   /** Returns a cached local bitmap or downloads only this game's matching cover. */
@@ -256,11 +258,41 @@ object CustomCoverSource {
     }
   }
 
-  private fun matchKey(value: String): String = normalize(value)
-  private fun String.removeRegion(): String = replace(Regex("_(usa|us|europe|european|eu|world|japan|japanese|jpn|korea|kor|france|germany|italy|spain|australia|uk|ntsc_u|ntsc_j|ntsc|pal|region_free|region_unknown)(_[a-z0-9]+)*$"), "")
+  /**
+   * Canonical title key for matching a library title against the 3D-cover
+   * manifest (and against a download's wanted titles).
+   *
+   * The key ignores everything that varies between the disc's own title and
+   * the name a cover collection files it under, so a game the user downloads
+   * later matches without a per-game alias:
+   * - punctuation and spacing: "BeatDown" vs "Beat Down", "&" vs "and";
+   * - a leading franchise prefix the collection may or may not print
+   *   ("Tom Clancy's ...", "Sid Meier's ...");
+   * - a stray definite article ("The Elder Scrolls III: Morrowind" vs
+   *   "Elder Scrolls III, The - Morrowind");
+   * - trailing region tags ("(USA)", "(PAL)") and edition tags ("(CE)",
+   *   "(GOTY)", "(Disc 1)").
+   */
+  fun matchKey(value: String): String {
+    val normalized = normalize(value)
+    val regionless = normalized.removeRegion()
+    val deprefixed = regionless.removeKnownPrefix()
+    val noArticle = deprefixed.split('_').filter { it != "the" }.joinToString("_")
+    return noArticle.replace("_", "")
+  }
+
+  private fun String.removeRegion(): String = replace(
+    Regex("_(usa|us|europe|european|eu|world|japan|japanese|jpn|korea|kor|france|germany|italy|spain|australia|uk|ntsc_u|ntsc_j|ntsc|pal|region_free|region_unknown|ce|collectors_edition|collector_s_edition|goty|game_of_the_year|platinum_hits|classics|limited_edition|special_edition|complete_edition|definitive_edition|disc_[0-9]+|disk_[0-9]+|cd_[0-9]+)(_[a-z0-9]+)*$"),
+    ""
+  )
+
+  /** Franchise prefixes a cover collection may or may not print. */
+  private fun String.removeKnownPrefix(): String =
+    replace(Regex("^(tom_clancy_s|sid_meier_s|disney_s)_"), "")
 
   private fun normalize(value: String): String = value.substringBeforeLast('.', value)
     .lowercase(Locale.ROOT)
+    .replace("&", " and ")
     .replace(Regex("[^a-z0-9]+"), "_")
     .trim('_')
     .take(140)

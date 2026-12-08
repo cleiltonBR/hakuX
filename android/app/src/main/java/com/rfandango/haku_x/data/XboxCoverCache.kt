@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -32,8 +33,71 @@ object XboxCoverCache {
     val id = if (titleId != 0L) String.format(Locale.ROOT, "%08X", titleId) else "name_${coverKey(gameTitle).hashCode().toUInt().toString(16)}"
     val dir = File(context.applicationContext.filesDir, "xbox_cover_cache")
     if (!dir.exists() && !dir.mkdirs()) return null
+
+    // The catalogue's canonical title for this game, remembered from an
+    // earlier MobCat lookup (first line of "$id.canonical", second line the
+    // XMIDs). The 3D sources are filed under that spelling, which often
+    // differs from the disc's own title ("Bruce Lee: QOD" vs "Quest of the
+    // Dragon", "Brother in Arms" vs "Brothers in Arms: Road to Hill 30");
+    // retrying them with it is what lets a game downloaded later find its
+    // 3D cover without a per-game alias. Remembering the lookup also keeps
+    // later library refreshes offline, as before.
+    val canonicalFile = File(dir, "$id.canonical")
+    var mobcat: MobCatInfo? = null
+    if (canonicalFile.isFile) {
+      val lines = runCatching { canonicalFile.readLines() }.getOrNull().orEmpty()
+      if (lines.isNotEmpty()) {
+        val restored = MobCatInfo(
+          xmids = lines.getOrNull(1).orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
+          canonicalTitle = lines[0].trim().takeIf { it.isNotEmpty() },
+        )
+        if (!restored.canonicalTitle.isNullOrBlank() || restored.xmids.isNotEmpty()) mobcat = restored
+      }
+    }
+    var canonical: String? = mobcat?.canonicalTitle
+    if (canonical != null) {
+      CustomCoverSource.load(context, canonical)?.let { bitmap ->
+        File(dir, "$id.jpg").delete()
+        return bitmap
+      }
+    }
+
+    // One MobCat lookup per game, reused for the flat covers below. It runs
+    // before a cached flat cover is trusted, so a game whose flat cover was
+    // cached before the 3D match existed still gets its 3D cover.
+    fun resolveOnce(): MobCatInfo? {
+      if (mobcat != null || titleId == 0L) return mobcat
+      mobcat = try {
+        resolveMobCat(id)
+      } catch (e: Exception) {
+        Log.w(TAG, "Could not resolve Title ID $id; trying X1_Covers", e)
+        null
+      }
+      val resolved = mobcat
+      if (resolved != null) {
+        canonical = resolved.canonicalTitle
+        if (!resolved.canonicalTitle.isNullOrBlank() || resolved.xmids.isNotEmpty()) {
+          val text = listOf(resolved.canonicalTitle.orEmpty(), resolved.xmids.joinToString(",")).joinToString("\n")
+          if (!canonicalFile.isFile || runCatching { canonicalFile.readText() }.getOrNull() != text) {
+            runCatching { canonicalFile.writeText(text) }
+          }
+        }
+      }
+      return mobcat
+    }
+    fun retryCustomWithCanonical(): Bitmap? {
+      val title = canonical ?: return null
+      if (CustomCoverSource.matchKey(title) == CustomCoverSource.matchKey(gameTitle)) return null
+      return CustomCoverSource.load(context, title)
+    }
+
     val cached = File(dir, "$id.jpg")
     if (cached.isFile) {
+      resolveOnce()
+      retryCustomWithCanonical()?.let { bitmap ->
+        cached.delete()
+        return bitmap
+      }
       decodeCover(cached.absolutePath)?.let { return it }
       cached.delete()
     }
@@ -51,13 +115,10 @@ object XboxCoverCache {
     // unsupported API response shape and could poison this cache forever.
     File(dir, "$id.missing").delete()
 
-    val xmids = try {
-      resolveXmids(id)
-    } catch (e: Exception) {
-      Log.w(TAG, "Could not resolve Title ID $id; trying X1_Covers", e)
-      emptyList()
-    }
-    if (xmids.isEmpty()) return loadX1Cover(context, gameTitle, dir, id)
+    resolveOnce()
+    retryCustomWithCanonical()?.let { return it }
+    val xmids = mobcat?.xmids ?: emptyList()
+    if (xmids.isEmpty()) return loadX1Cover(context, canonical ?: gameTitle, dir, id)
 
     // Each concurrent library refresh gets its own temporary file. A shared
     // "$id.tmp" lets one caller rename/delete a file while another is writing it.
@@ -83,7 +144,7 @@ object XboxCoverCache {
       temp.delete()
     }
     Log.i(TAG, "No MobCat cover available for Title ID $id; trying X1_Covers")
-    return loadX1Cover(context, gameTitle, dir, id)
+    return loadX1Cover(context, canonical ?: gameTitle, dir, id)
   }
 
   /**
@@ -154,7 +215,12 @@ object XboxCoverCache {
     .replace(Regex("\\s*\\((usa|us|europe|european|eu|world|japan|japanese|pal|ntsc[-_ ]?[uj])\\)\\s*$"), "")
     .replace(Regex("[^a-z0-9]+"), "")
 
-  private fun resolveXmids(id: String): List<String> {
+  /** MobCat lookup result: the XMIDs for the flat-cover files plus the
+   * catalogue's canonical title, which is often spelled differently from
+   * the disc's own title. */
+  private data class MobCatInfo(val xmids: List<String>, val canonicalTitle: String?)
+
+  private fun resolveMobCat(id: String): MobCatInfo {
     val connection = (URL("$API?id=$id").openConnection() as HttpURLConnection).apply {
       connectTimeout = 10000
       readTimeout = 15000
@@ -167,16 +233,29 @@ object XboxCoverCache {
       if (code !in 200..299) throw IllegalStateException("MobCat API HTTP $code")
       val body = connection.inputStream.bufferedReader().use { it.readText() }
       val rows = JSONArray(body)
-      val result = ArrayList<String>()
+      val xmids = ArrayList<String>()
+      var canonical: String? = null
       for (i in 0 until rows.length()) {
         val row = rows.optJSONObject(i) ?: continue
+        if (canonical == null) canonical = canonicalTitle(row)
         val xmid = row.optString("XMID").uppercase(Locale.ROOT)
-        if (xmid.matches(Regex("[A-Z0-9]{8}")) && xmid !in result) result += xmid
+        if (xmid.matches(Regex("[A-Z0-9]{8}")) && xmid !in xmids) xmids += xmid
       }
-      return result
+      return MobCatInfo(xmids, canonical)
     } finally {
       connection.disconnect()
     }
+  }
+
+  /** Full_Name first, then Title_Name, then the file name without region tags. */
+  private fun canonicalTitle(row: JSONObject): String? {
+    val full = row.optString("Full_Name").trim()
+    if (full.isNotEmpty()) return full
+    val name = row.optString("Title_Name").trim()
+    if (name.isNotEmpty()) return name
+    val file = row.optString("Filename").trim()
+    if (file.isEmpty()) return null
+    return file.replace(Regex("\\s*\\([^)]*\\)\\s*$"), "").trim().takeIf { it.isNotEmpty() }
   }
 
   private fun decodeCover(path: String): Bitmap? {
