@@ -2064,6 +2064,10 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     // uniform-value changes (a rebuild mid-drag would drop the drag).
     var reshadeListSignature: String? = null
     var reshadePolling = false
+    // True while the submenu shows the loading/status note instead of
+    // the dynamic list: the poll rebuilds the submenu when the list
+    // finally appears (or fails for good).
+    var reshadeWaiting = false
     lateinit var postfxRowsRef: (LinearLayout) -> Unit
 
     // --- the two panels ---
@@ -2554,6 +2558,13 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       }
       if (ReshadeShaders.state == ReshadeShaders.State.INSTALLED ||
           ReshadeShaders.state == ReshadeShaders.State.FAILED) {
+        if (ReshadeShaders.state == ReshadeShaders.State.INSTALLED) {
+          // Fresh shaders on disk: (re)create the runtime if it never
+          // started, and recompile the effects, so the list appears
+          // without restarting the game.
+          try { nativeReshadeRetryCreate() } catch (e: UnsatisfiedLinkError) { }
+          try { nativeReshadeReloadEffects() } catch (e: UnsatisfiedLinkError) { }
+        }
         showSubmenuRef("postfx")
       }
     }
@@ -2563,6 +2574,44 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         onUpdate = { runOnUiThread { refreshPostfxDownloadUi() } },
         onDone = { runOnUiThread { refreshPostfxDownloadUi() } },
       )
+    }
+    // Download UI (status + progress bar + retry): used both on first
+    // install and while a re-download runs with shaders already
+    // installed. postfxStatusView/postfxProgressView are kept so the
+    // background download can update them in place.
+    fun postfxDownloadRows(container: LinearLayout) {
+      addQuickRow(container, TextView(this).apply {
+        text = "Os shaders do ReShade são baixados automaticamente e instalados no armazenamento do app — não é preciso escolher nenhum arquivo."
+        setTextColor(Color.rgb(184, 232, 184))
+        textSize = 14f
+        setPadding(dp(4), dp(6), dp(4), dp(6))
+      })
+      val statusView = TextView(this).apply {
+        text = ReshadeShaders.progressText()
+        setTextColor(Color.rgb(155, 230, 154))
+        textSize = 14f
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        setPadding(dp(4), dp(6), dp(4), dp(6))
+      }
+      addQuickRow(container, statusView)
+      val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+          leftMargin = dp(4)
+          rightMargin = dp(4)
+          topMargin = dp(4)
+          bottomMargin = dp(4)
+        }
+      }
+      addQuickRow(container, progress)
+      postfxStatusView = statusView
+      postfxProgressView = progress
+      if (ReshadeShaders.state == ReshadeShaders.State.FAILED) {
+        val retry = footerButton("Tentar novamente", MenuIconKind.CHECK, true)
+        retry.setOnClickListener { startReshadeDownload() }
+        addQuickRow(container, retry)
+      } else if (ReshadeShaders.state != ReshadeShaders.State.DOWNLOADING) {
+        startReshadeDownload()
+      }
     }
 
     // Structure signature of a runtime effect list (effect files +
@@ -2597,11 +2646,15 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       }
       val json = try { nativeReshadeList() } catch (e: UnsatisfiedLinkError) { null }
       val list = try { json?.let { JSONObject(it) } } catch (e: Exception) { null }
-      if (list != null && list.optBoolean("ready", false)) {
+      val status = list?.optString("status", "")
+      // Stop polling once the list is settled: ready (with or without
+      // effects) or failed for good. While "carregando", keep polling.
+      if (list != null && (list.optBoolean("ready", false) ||
+          status == "falhou" || status == "nao_criado")) {
         reshadePolling = false
         val effects = list.optJSONArray("effects")
-        if (effects != null && effects.length() > 0 &&
-            reshadeSignature(list) != reshadeListSignature) {
+        if ((effects != null && effects.length() > 0 &&
+            reshadeSignature(list) != reshadeListSignature) || reshadeWaiting) {
           showSubmenuRef("postfx")
         }
         return
@@ -2687,63 +2740,70 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
 
     fun postfxRows(container: LinearLayout) {
       if (!ReshadeShaders.isInstalled(this)) {
-        addQuickRow(container, TextView(this).apply {
-          text = "Na primeira vez, os shaders do ReShade são baixados automaticamente e instalados no armazenamento do app — não é preciso escolher nenhum arquivo."
-          setTextColor(Color.rgb(184, 232, 184))
-          textSize = 14f
-          setPadding(dp(4), dp(6), dp(4), dp(6))
-        })
-        val statusView = TextView(this).apply {
-          text = ReshadeShaders.progressText()
-          setTextColor(Color.rgb(155, 230, 154))
-          textSize = 14f
-          typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-          setPadding(dp(4), dp(6), dp(4), dp(6))
-        }
-        addQuickRow(container, statusView)
-        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-          layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            leftMargin = dp(4)
-            rightMargin = dp(4)
-            topMargin = dp(4)
-            bottomMargin = dp(4)
-          }
-        }
-        addQuickRow(container, progress)
-        postfxStatusView = statusView
-        postfxProgressView = progress
-        if (ReshadeShaders.state == ReshadeShaders.State.FAILED) {
-          val retry = footerButton("Tentar novamente", MenuIconKind.CHECK, true)
-          retry.setOnClickListener { startReshadeDownload() }
-          addQuickRow(container, retry)
-        } else if (ReshadeShaders.state != ReshadeShaders.State.DOWNLOADING) {
-          startReshadeDownload()
-        }
+        postfxDownloadRows(container)
+        return
+      }
+      // A re-download runs with shaders already installed: show its
+      // progress instead of the effect rows until it finishes.
+      if (ReshadeShaders.state == ReshadeShaders.State.DOWNLOADING) {
+        postfxDownloadRows(container)
         return
       }
       // Installed: the FX runtime's dynamic list when it has effects.
-      // While it is still compiling, a loading note on top of the 4
-      // native effects (fallback, usable immediately); when the runtime
-      // has nothing to list, the native effects alone.
+      // Two actions are always available: refresh the list (retry the
+      // runtime creation / recompile the effects) and re-download the
+      // shader packs. While the list is not ready, a status line says
+      // why instead of silently showing only the 4 native effects.
       val reshadeJson = try { nativeReshadeList() } catch (e: UnsatisfiedLinkError) { null }
       val reshadeObj = try { reshadeJson?.let { JSONObject(it) } } catch (e: Exception) { null }
-      if (reshadeObj != null && reshadeObj.optBoolean("ready", false) &&
-          (reshadeObj.optJSONArray("effects")?.length() ?: 0) > 0) {
-        postfxRuntimeRows(container, reshadeObj)
-        return
-      }
-      if (reshadeObj == null || reshadeObj.optBoolean("loading", false)) {
+      val reshadeStatus = reshadeObj?.optString("status", "")
+      val dynamicReady = reshadeObj != null && reshadeObj.optBoolean("ready", false) &&
+          (reshadeObj.optJSONArray("effects")?.length() ?: 0) > 0
+      if (!dynamicReady) {
+        val statusText = when {
+          reshadeObj == null -> "Lista de efeitos indisponível nesta build."
+          reshadeStatus == "carregando" -> "A carregar os efeitos ReShade…"
+          reshadeStatus == "nao_criado" -> "Runtime ReShade ainda não carregado — toque em “Atualizar lista” para tentar de novo."
+          reshadeStatus == "falhou" -> "Runtime ReShade não carregou — toque em “Atualizar lista” para tentar de novo."
+          reshadeStatus == "sem_efeitos" -> "Nenhum efeito ReShade encontrado — toque em “Atualizar lista” para recarregar."
+          else -> "A carregar os efeitos ReShade…"
+        }
         addQuickRow(container, TextView(this).apply {
-          text = "A carregar os efeitos ReShade…"
+          text = statusText
           setTextColor(Color.rgb(155, 230, 154))
           textSize = 14f
           typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
           setPadding(dp(4), dp(6), dp(4), dp(6))
         })
-        if (!reshadePolling) {
+        // A re-download that just failed: show the real reason.
+        if (ReshadeShaders.state == ReshadeShaders.State.FAILED) {
+          addQuickRow(container, TextView(this).apply {
+            text = ReshadeShaders.progressText()
+            setTextColor(Color.rgb(255, 150, 150))
+            textSize = 14f
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+          })
+        }
+        reshadeWaiting = true
+        if (reshadeStatus == "carregando" && !reshadePolling) {
           reshadePolling = true
           container.postDelayed({ refreshPostfxRuntimeUi() }, 1000)
         }
+      } else {
+        reshadeWaiting = false
+      }
+      addQuickRow(container, quickAction("Atualizar lista de efeitos") {
+        try { nativeReshadeRetryCreate() } catch (e: UnsatisfiedLinkError) { }
+        try { nativeReshadeReloadEffects() } catch (e: UnsatisfiedLinkError) { }
+        showSubmenuRef("postfx")
+      })
+      addQuickRow(container, quickAction("Baixar shaders novamente") {
+        startReshadeDownload()
+        showSubmenuRef("postfx")
+      })
+      if (dynamicReady) {
+        postfxRuntimeRows(container, reshadeObj!!)
+        return
       }
       // Installed: the curated color-only effects, toggle then adjust (the
       // same pattern as NIS/CAS). They apply live; the master switch
@@ -2910,7 +2970,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       )
       addQuickRow(container, vignetteRow.view)
       addQuickRow(container, TextView(this).apply {
-        text = "Efeitos de cor do ReShade. SMAA e efeitos de profundidade ainda não estão nesta versão."
+        text = "Efeitos de cor nativos — a alternativa quando o runtime ReShade não está ativo. Os efeitos .fx aparecem acima quando o runtime carrega; toque em “Atualizar lista” para tentar de novo."
         setTextColor(Color.rgb(184, 232, 184))
         textSize = 13f
         setPadding(dp(4), dp(10), dp(4), dp(6))
@@ -3483,10 +3543,18 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     )
 
     /** ReShade FX runtime (native/reshade_hakux.cpp): the real .fx effects.
-     * list() returns the effects/techniques/uniforms as JSON, or null while
-     * the runtime does not exist yet. Depth effects are already excluded
-     * from the list (hidden until depth is wired). */
+     * list() returns the effects/techniques/uniforms as JSON; when the
+     * runtime does not exist (yet) it still returns a JSON with
+     * ready=false and a "status" ("nao_criado", "falhou", "carregando"
+     * or "sem_efeitos") plus a "detail" code, so the menu can show why
+     * the list is empty instead of silently showing only the 4 native
+     * effects. Depth effects are already excluded from the list (hidden
+     * until depth is wired). retryCreate() re-attempts the runtime
+     * creation from the last swapchain; reloadEffects() recompiles all
+     * effects from the search paths. */
     external fun nativeReshadeList(): String?
+    external fun nativeReshadeRetryCreate(): Boolean
+    external fun nativeReshadeReloadEffects(): Boolean
     external fun nativeReshadeSetTechnique(effectFile: String, technique: String, enabled: Boolean)
     external fun nativeReshadeSetUniform(effectFile: String, variable: String, value: Float)
     external fun nativeReshadeSavePreset()

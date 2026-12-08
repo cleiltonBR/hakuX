@@ -69,6 +69,17 @@ reshade::vulkan::object_data<VK_OBJECT_TYPE_SWAPCHAIN_KHR> *g_sc = nullptr;
 reshade::runtime *g_runtime = nullptr;
 VkSwapchainKHR g_current_sc = VK_NULL_HANDLE;
 bool g_runtime_failed = false; /* set when creation/init fails: do not retry every present */
+/* Why the runtime failed to create (short code for the list status and
+ * the log): set at each failure point in on_swapchain. */
+std::string g_runtime_fail_reason;
+/* Last swapchain the runtime was (re)created for, with a sanitized copy
+ * of its create info, so a failed creation can be retried from the UI
+ * (after a shader re-download) without waiting for a new swapchain. */
+VkSwapchainKHR g_last_sc = VK_NULL_HANDLE;
+VkSwapchainCreateInfoKHR g_last_ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
+/* Last list status logged (list_json logs once per status change, so a
+ * 1 s UI poll does not spam logcat). */
+std::string g_last_list_status;
 
 std::string g_shaders_dir; /* filesDir/reshade-shaders, from HAKUX_RESHADE_DIR */
 std::unordered_set<std::string> g_depth_effects; /* effect name stems that need depth */
@@ -262,16 +273,25 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (sc == VK_NULL_HANDLE || ci == nullptr) return;
+    /* Remember where to retry creation from (sanitized: the pointed-to
+     * arrays belong to the caller and may not outlive this call). */
+    g_last_sc = sc;
+    g_last_ci = *ci;
+    g_last_ci.pNext = nullptr;
+    g_last_ci.pQueueFamilyIndices = nullptr;
+    g_last_ci.oldSwapchain = VK_NULL_HANDLE;
     if (g_runtime != nullptr && sc == g_current_sc) return; /* already wired */
 
     /* A new swapchain: the old runtime's RTVs reference the old
      * images, which are already gone (or going). Tear it down first. */
     destroy_runtime_locked();
     g_runtime_failed = false;
+    g_runtime_fail_reason.clear();
 
     const char *dir = getenv("HAKUX_RESHADE_DIR");
     if (dir == nullptr || dir[0] == '\0') {
         LOGW("HAKUX_RESHADE_DIR not set: runtime not created (native chain stays active)");
+        g_runtime_fail_reason = "dir_nao_configurado";
         g_runtime_failed = true;
         return;
     }
@@ -281,11 +301,13 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
     if (!fs::is_directory(root / "Shaders", ec)) {
         LOGW("shaders not installed yet (%s): runtime not created",
              (root / "Shaders").string().c_str());
+        g_runtime_fail_reason = "shaders_nao_instalados";
         g_runtime_failed = true;
         return;
     }
 
     if (!ensure_device()) {
+        g_runtime_fail_reason = "dispositivo";
         g_runtime_failed = true;
         return;
     }
@@ -304,6 +326,7 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
         count == 0) {
         LOGE("vkGetSwapchainImagesKHR count failed");
         destroy_runtime_locked();
+        g_runtime_fail_reason = "swapchain_imagens";
         g_runtime_failed = true;
         return;
     }
@@ -311,6 +334,7 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
     if (g_hvk.t.vkGetSwapchainImagesKHR(g_hvk.dev, sc, &count, g_sc->_back_buffers.data()) != VK_SUCCESS) {
         LOGE("vkGetSwapchainImagesKHR failed");
         destroy_runtime_locked();
+        g_runtime_fail_reason = "swapchain_imagens";
         g_runtime_failed = true;
         return;
     }
@@ -320,6 +344,7 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
     if (!g_runtime->on_init()) {
         LOGE("runtime on_init failed: native chain stays active");
         destroy_runtime_locked();
+        g_runtime_fail_reason = "on_init";
         g_runtime_failed = true;
         return;
     }
@@ -381,16 +406,24 @@ bool reshade_hakux_present_image(uint32_t image_index, uint64_t drawn_sem,
 char *reshade_hakux_list_json(void)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_runtime == nullptr || g_runtime_failed) return nullptr;
+    /* The UI needs the state even when there is no runtime: report it
+     * instead of nullptr, so the menu can show why the list is empty
+     * instead of silently falling back to the 4 native effects. */
+    if (g_runtime == nullptr) {
+        const std::string status = g_runtime_failed ? "falhou" : "nao_criado";
+        if (status != g_last_list_status) {
+            g_last_list_status = status;
+            LOGW("reshade list: status=%s detail=%s shaders=%s",
+                 status.c_str(), g_runtime_fail_reason.c_str(),
+                 g_shaders_dir.c_str());
+        }
+        std::string json = "{\"ready\":false,\"loading\":false,\"active\":false,\"status\":\"";
+        json += status + "\",\"detail\":\"" + json_escape(g_runtime_fail_reason) +
+                "\",\"effects\":[]}";
+        return strdup(json.c_str());
+    }
 
     const bool loading = g_runtime->is_loading();
-    std::string json = "{\"ready\":";
-    json += (!loading ? "true" : "false");
-    json += ",\"loading\":";
-    json += (loading ? "true" : "false");
-    json += ",\"active\":";
-    json += (any_technique_enabled_locked() ? "true" : "false");
-    json += ",\"effects\":[";
 
     /* Group techniques by effect file, first-seen order. Depth
      * effects are skipped entirely (hidden until depth is wired). */
@@ -452,6 +485,22 @@ char *reshade_hakux_list_json(void)
             });
     }
 
+    const std::string status =
+        loading ? "carregando" : (effects.empty() ? "sem_efeitos" : "pronto");
+    if (status != g_last_list_status) {
+        g_last_list_status = status;
+        LOGI("reshade list: status=%s effects=%zu shaders=%s",
+             status.c_str(), effects.size(), g_shaders_dir.c_str());
+    }
+    std::string json = "{\"ready\":";
+    json += (!loading ? "true" : "false");
+    json += ",\"loading\":";
+    json += (loading ? "true" : "false");
+    json += ",\"active\":";
+    json += (any_technique_enabled_locked() ? "true" : "false");
+    json += ",\"status\":\"" + status + "\"";
+    json += ",\"effects\":[";
+
     bool first_effect = true;
     for (const auto &e : effects) {
         if (!first_effect) json += ",";
@@ -480,6 +529,54 @@ char *reshade_hakux_list_json(void)
     }
     json += "]}";
     return strdup(json.c_str());
+}
+
+/* Retry runtime creation from the last swapchain (UI: "Atualizar lista"
+ * / after a shader re-download). Returns true when a runtime exists.
+ * on_swapchain locks again internally (non-recursive mutex), so the
+ * stored handle/info are copied out first. */
+bool reshade_hakux_retry_create(void)
+{
+    VkSwapchainKHR sc;
+    VkSwapchainCreateInfoKHR ci;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_runtime != nullptr) return true;
+        if (g_last_sc == VK_NULL_HANDLE) return false;
+        sc = g_last_sc;
+        ci = g_last_ci;
+    }
+    reshade_hakux_on_swapchain(sc, &ci);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_runtime != nullptr;
+}
+
+/* Recompile all effects from the search paths (UI: "Atualizar lista" /
+ * after a shader re-download). The runtime's reload path only
+ * re-loads effects it already knows, so a list that came up empty
+ * would stay empty: drop the runtime (and its swapchain object) and
+ * rebuild both from the stored swapchain instead — creation re-walks
+ * the effect search paths, so new files are picked up. The preset
+ * file keeps the user's technique/uniform choices. Returns true when
+ * a runtime exists afterwards. */
+bool reshade_hakux_reload_effects(void)
+{
+    VkSwapchainKHR sc;
+    VkSwapchainCreateInfoKHR ci;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_runtime == nullptr || g_runtime_failed) return false;
+        if (g_runtime->is_loading()) return false;
+        if (g_last_sc == VK_NULL_HANDLE) return false;
+        sc = g_last_sc;
+        ci = g_last_ci;
+        LOGI("reloading all effects from %s (runtime recreate)", g_shaders_dir.c_str());
+        destroy_runtime_locked();
+    }
+    /* on_swapchain locks again internally (non-recursive mutex). */
+    reshade_hakux_on_swapchain(sc, &ci);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_runtime != nullptr;
 }
 
 void reshade_hakux_set_technique(const char *effect_file,
@@ -572,6 +669,18 @@ Java_com_rfandango_haku_1x_NativeCoreActivity_nativeReshadeList(JNIEnv *env, jcl
     jstring out = env->NewStringUTF(json);
     free(json);
     return out;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_rfandango_haku_1x_NativeCoreActivity_nativeReshadeRetryCreate(JNIEnv *, jclass)
+{
+    return reshade_hakux_retry_create() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_rfandango_haku_1x_NativeCoreActivity_nativeReshadeReloadEffects(JNIEnv *, jclass)
+{
+    return reshade_hakux_reload_effects() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
