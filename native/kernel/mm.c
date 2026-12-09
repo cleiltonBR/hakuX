@@ -198,6 +198,25 @@ static uint32_t find_free(uint32_t size, bool top_down)
 
 static bool commit(NcKernel *k, uint32_t va, uint32_t size, bool zero)
 {
+    /* Pre-check: a commit that cannot fit must fail without consuming
+     * anything. Without it, a huge commit (Beat Down asks for 128 MiB on a
+     * 64 MiB console) maps pages until the pool runs dry and only then
+     * fails — and the small commits after it fail too, so the title gets
+     * NULL and faults on it. The check is exact: nc_vm_alloc_phys shrinks
+     * its piece down to one page, so a commit fails for lack of memory
+     * only when the free pages run out mid-commit; if the pages the range
+     * still needs fit in the free pool, the loop below cannot run dry. */
+    uint32_t need = 0;
+    for (uint32_t p = va; p < va + size; p += NC_PAGE) {
+        if (nc_vm_phys(k->vm, p) == UINT32_MAX) {
+            need++;
+        }
+    }
+    if ((uint64_t)need * NC_PAGE > nc_vm_free_bytes(k->vm)) {
+        nc_log("hakuX-native-mm", "commit %08x+%x: needs %u pages, %u free — refusing without consuming", va,
+               size, need, nc_vm_free_bytes(k->vm) / NC_PAGE);
+        return false;
+    }
     for (uint32_t p = va; p < va + size;) {
         if (nc_vm_phys(k->vm, p) != UINT32_MAX) {
             p += NC_PAGE;
