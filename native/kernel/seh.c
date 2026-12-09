@@ -132,14 +132,54 @@ static bool grd(NcKernel *k, uint32_t va, uint32_t *out)
 /* The title image's exception directory (.pdata), as RtlLookupFunctionEntry
  * reads it: the PE header the XBE carries at its PE base address (XBE
  * header +0x13C) names the exception directory (data directory 3), whose
- * RUNTIME_FUNCTION entries hold the scope table __except_handler3 reads as
- * DispatcherContext->HandlerData. Parsed once per title; no table when the
- * image carries no directory or its table is not mapped, in which case the
- * dispatch falls back to the old stub (HandlerData 0) — the handler then
- * declines exactly as it did before this change. */
+ * RUNTIME_FUNCTION entries hold the scope table the C++ handler reads as
+ * DispatcherContext->HandlerData. (__try/__except handlers read their scope
+ * table from the registration record instead — see step().) Parsed once per
+ * title; no table when the image carries no directory or its table is not
+ * mapped, in which case the dispatch falls back to the old stub
+ * (HandlerData 0) — a C++ handler then declines exactly as it did before
+ * this change. */
 static uint32_t s_exc_for_base, s_exc_pe, s_exc_dir_va, s_exc_dir_size;
 static uint32_t s_exc_table, s_exc_count, s_exc_image;
 static bool s_exc_tried;
+static unsigned s_exc_why; /* last logged failure step, for the per-step log */
+static uint32_t s_exc_why_v;
+
+/* Why exc_table() found no directory: the single generic line hid whether
+ * the PE header was unmapped, the signature was wrong, or the directory
+ * was genuinely empty. */
+enum {
+    EXC_FAIL_NONE = 0,
+    EXC_FAIL_NO_PE_BASE,
+    EXC_FAIL_PE_UNMAPPED,
+    EXC_FAIL_BAD_MZ,
+    EXC_FAIL_LFANEW_UNMAPPED,
+    EXC_FAIL_LFANEW_RANGE,
+    EXC_FAIL_PE_SIG_UNMAPPED,
+    EXC_FAIL_BAD_PE_SIG,
+    EXC_FAIL_OPT_UNMAPPED,
+    EXC_FAIL_NOT_PE32,
+    EXC_FAIL_DIR_UNMAPPED,
+    EXC_FAIL_DIR_EMPTY,
+};
+
+static const char *exc_fail_text(unsigned why)
+{
+    switch (why) {
+    case EXC_FAIL_NO_PE_BASE: return "no PE base in XBE header";
+    case EXC_FAIL_PE_UNMAPPED: return "PE header not mapped";
+    case EXC_FAIL_BAD_MZ: return "bad MZ signature";
+    case EXC_FAIL_LFANEW_UNMAPPED: return "e_lfanew not mapped";
+    case EXC_FAIL_LFANEW_RANGE: return "e_lfanew out of range";
+    case EXC_FAIL_PE_SIG_UNMAPPED: return "PE signature not mapped";
+    case EXC_FAIL_BAD_PE_SIG: return "bad PE signature";
+    case EXC_FAIL_OPT_UNMAPPED: return "optional header not mapped";
+    case EXC_FAIL_NOT_PE32: return "not PE32";
+    case EXC_FAIL_DIR_UNMAPPED: return "exception directory not mapped";
+    case EXC_FAIL_DIR_EMPTY: return "exception directory empty or out of range";
+    default: return "?";
+    }
+}
 
 static bool exc_table(NcKernel *k)
 {
@@ -150,33 +190,65 @@ static bool exc_table(NcKernel *k)
      * .pdata section is demand-loaded) is re-checked on the next dispatch. */
     uint32_t pe = 0, image_base = 0, dir_va = 0, dir_size = 0;
     bool ok = false;
-    uint32_t v, e_lfanew;
-    if (k->xbe_base && grd(k, k->xbe_base + 0x13C, &v) && v) { /* XBE header +0x13C: PE base */
-        pe = v;
-        if (grd(k, pe, &v) && v == 0x5A4Du /* "MZ" */ && grd(k, pe + 0x3C, &e_lfanew) &&
-            e_lfanew <= 0x1000 && grd(k, pe + e_lfanew, &v) && v == 0x00004550u /* "PE\0\0" */ &&
-            grd(k, pe + e_lfanew + 24, &v) && (v & 0xFFFF) == 0x10Bu /* PE32 */) {
+    uint32_t v = 0, e_lfanew = 0, fail_v = 0;
+    unsigned fail = EXC_FAIL_NONE;
+    if (!k->xbe_base || !grd(k, k->xbe_base + 0x13C, &v) || !v) {
+        fail = EXC_FAIL_NO_PE_BASE;
+    } else {
+        pe = v; /* XBE header +0x13C: PE base */
+        if (!grd(k, pe, &v)) {
+            fail = EXC_FAIL_PE_UNMAPPED;
+        } else if ((v & 0xFFFFu) != 0x5A4Du) {
+            /* "MZ" is the low 16 bits of the first dword: a real DOS
+             * header starts 4D 5A 90 00 ("MZ" + e_cblp = 0x90), so the
+             * dword is 0x00905A4D, never 0x5A4D. Comparing the whole dword
+             * made this lookup fail for every title. */
+            fail = EXC_FAIL_BAD_MZ;
+            fail_v = v;
+        } else if (!grd(k, pe + 0x3C, &e_lfanew)) {
+            fail = EXC_FAIL_LFANEW_UNMAPPED;
+        } else if (e_lfanew > 0x1000) {
+            fail = EXC_FAIL_LFANEW_RANGE;
+            fail_v = e_lfanew;
+        } else if (!grd(k, pe + e_lfanew, &v)) {
+            fail = EXC_FAIL_PE_SIG_UNMAPPED;
+        } else if (v != 0x00004550u) {
+            fail = EXC_FAIL_BAD_PE_SIG;
+            fail_v = v;
+        } else if (!grd(k, pe + e_lfanew + 24, &v)) {
+            fail = EXC_FAIL_OPT_UNMAPPED;
+        } else if ((v & 0xFFFF) != 0x10Bu) {
+            fail = EXC_FAIL_NOT_PE32;
+            fail_v = v;
+        } else {
             const uint32_t opt = pe + e_lfanew + 24;
             if (!grd(k, opt + 28, &image_base) || !image_base) {
                 image_base = k->xbe_base;
             }
-            if (grd(k, opt + 96 + 3 * 8, &dir_va) && grd(k, opt + 96 + 3 * 8 + 4, &dir_size) &&
-                dir_va && dir_size >= RF_SIZE && dir_size <= RF_SIZE * 65536) {
+            if (!grd(k, opt + 96 + 3 * 8, &dir_va) || !grd(k, opt + 96 + 3 * 8 + 4, &dir_size)) {
+                fail = EXC_FAIL_DIR_UNMAPPED;
+            } else if (!dir_va || dir_size < RF_SIZE || dir_size > RF_SIZE * 65536) {
+                fail = EXC_FAIL_DIR_EMPTY;
+                fail_v = dir_va;
+            } else {
                 ok = true;
             }
         }
     }
     if (!ok) {
         if (!s_exc_tried || s_exc_for_base != k->xbe_base || s_exc_pe != pe ||
-            s_exc_dir_va != dir_va || s_exc_dir_size != dir_size) {
-            nc_log("hakuX-native", "seh: no exception directory for the image at %08x (pe %08x)",
-                   k->xbe_base, pe);
+            s_exc_dir_va != dir_va || s_exc_dir_size != dir_size || s_exc_why != fail ||
+            s_exc_why_v != fail_v) {
+            nc_log("hakuX-native", "seh: no exception directory for the image at %08x (pe %08x): %s (%08x)",
+                   k->xbe_base, pe, exc_fail_text(fail), fail_v);
         }
         s_exc_tried = true;
         s_exc_for_base = k->xbe_base;
         s_exc_pe = pe;
         s_exc_dir_va = dir_va;
         s_exc_dir_size = dir_size;
+        s_exc_why = fail;
+        s_exc_why_v = fail_v;
         s_exc_table = 0;
         return false;
     }
@@ -393,10 +465,28 @@ static void step(NcKernel *k, NcFrame *f, NcThread *t)
         return;
     }
     const uint32_t b = l->base;
+    /* What the handler will decide on: the registration record's scope
+     * table and __try level. __except_handler3/4 read both from here, not
+     * from the DispatcherContext, so a decline with a valid HandlerData is
+     * only explained by this record — log it while dispatching. The reads
+     * are guarded: TryLevel (+12) may sit above the validated part of the
+     * record, so an unreadable record logs as such instead of touching
+     * unmapped memory. */
+    static unsigned s_dispatch_logged;
+    if (s_dispatch_logged++ < 64) {
+        uint32_t rhandler = 0, rscope = 0, rtry = 0;
+        if (grd(k, l->reg + 4, &rhandler) && grd(k, l->reg + 8, &rscope) &&
+            grd(k, l->reg + 12, &rtry)) {
+            nc_log("hakuX-native", "seh: dispatch reg %08x handler %08x scopetable %08x trylevel %d%s", l->reg,
+                   rhandler, rscope, (int32_t)rtry, l->unwind ? " (unwind)" : "");
+        } else {
+            nc_log("hakuX-native", "seh: dispatch reg %08x: registration unreadable%s", l->reg,
+                   l->unwind ? " (unwind)" : "");
+        }
+    }
     /* The DISPATCHER_CONTEXT, as RtlpExecuteHandler2 builds it: the
      * function entry of the faulting PC, whose HandlerData is the scope
-     * table __except_handler3 dispatches on. Without it the handler sees
-     * no __try scope and declines every exception. */
+     * table the C++ handler dispatches on. */
     const uint32_t control_pc = rd(k, l->ctx + CX_EIP);
     uint32_t handler_data = 0, image_base = 0;
     const uint32_t func_entry = lookup_function_entry(k, control_pc, &handler_data, &image_base);
