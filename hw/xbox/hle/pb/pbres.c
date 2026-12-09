@@ -277,6 +277,30 @@ static bool tex_desc(const uint32_t h5[5], HleResDesc *dp, HleResInfo *rip)
     return true;
 }
 
+/* Custom-texture directory index (T1): one scan of the custom-textures
+ * dir per session, instead of re-reading texture_aliases.txt and the
+ * whole directory on every texture without a PNG. The types and tables
+ * are declared here (tex_custom_png_path below uses them); the loader
+ * itself is defined after that function. */
+typedef struct TexDirEntry {
+    uint32_t id, w, h, fmt;
+    /* The file's actual name (the key alone cannot rebuild it: an id may
+     * be written with fewer than 8 hex digits). 64 bytes holds the longest
+     * name the tex_<id>_<w>x<h>_f<fmt>.png pattern can produce (48 + NUL). */
+    char name[64];
+} TexDirEntry;
+typedef struct TexAliasEntry {
+    uint32_t aid, aw, ah, af, cid, cw, ch, cf;
+} TexAliasEntry;
+static TexDirEntry *g_tex_dir_entries;
+static size_t g_tex_dir_n, g_tex_dir_cap;
+static TexAliasEntry *g_tex_aliases;
+static size_t g_tex_aliases_n, g_tex_aliases_cap;
+static char *g_tex_index_dir; /* HAKUX_CUSTOM_TEXTURE_DIR the index was built for */
+static bool g_tex_index_loaded;
+
+static void tex_custom_index_load(void);
+
 /* PNG replacement loader. Accepts common non-interlaced 8-bit RGB and RGBA
  * PNGs, then converts them to the backend's A8R8G8B8 byte order (BGRA).
  * The original upload path remains the fallback for absent/unsupported PNGs. */
@@ -383,74 +407,60 @@ static bool tex_custom_png_path(char *path, size_t path_size,
         return true;
     }
 
-    /* Deduplicated dumps map the original guest key to the canonical image. */
-    char index_path[PATH_MAX];
-    if (snprintf(index_path, sizeof(index_path), "%s/texture_aliases.txt", dir) < (int)sizeof(index_path)) {
-        FILE *index = fopen(index_path, "r");
-        if (index) {
-            uint32_t aid, aw, ah, af, cid, cw, ch, cf;
-            while (fscanf(index, "%x %ux%u f%x %x %ux%u f%x",
-                          &aid, &aw, &ah, &af, &cid, &cw, &ch, &cf) == 8) {
-                if (aid == id && aw == w && ah == h && af == fmt) {
-                    char alias_path[PATH_MAX];
-                    int an = snprintf(alias_path, sizeof(alias_path),
-                                      "%s/tex_%08x_%ux%u_f%x.png", dir, cid, cw, ch, cf);
-                    if (an > 0 && (size_t)an < sizeof(alias_path) &&
-                        access(alias_path, R_OK) == 0) {
-                        fclose(index);
-                        memcpy(path, alias_path, (size_t)an + 1);
-                        if (res_id) *res_id = cid;
-                        if (res_w) *res_w = cw;
-                        if (res_h) *res_h = ch;
-                        if (res_fmt) *res_fmt = cf;
-                        hle_log("hakuX-hle-front", "CUSTOMTEX lookup=alias id=%08x key=%ux%u fmt=%x path=%s",
-                                id, w, h, fmt, path);
-                        return true;
-                    }
-                }
-            }
-            fclose(index);
+    /* First miss builds the directory index once (T1); the exact hit
+     * above never touches it. */
+    tex_custom_index_load();
+
+    /* Deduplicated dumps map the original guest key to the canonical image
+     * (in-memory alias map now; same first-readable-match rule). */
+    for (size_t i = 0; i < g_tex_aliases_n; i++) {
+        const TexAliasEntry *a = &g_tex_aliases[i];
+        if (a->aid != id || a->aw != w || a->ah != h || a->af != fmt) continue;
+        char alias_path[PATH_MAX];
+        int an = snprintf(alias_path, sizeof(alias_path),
+                          "%s/tex_%08x_%ux%u_f%x.png", dir, a->cid, a->cw, a->ch, a->cf);
+        if (an > 0 && (size_t)an < sizeof(alias_path) &&
+            access(alias_path, R_OK) == 0) {
+            memcpy(path, alias_path, (size_t)an + 1);
+            if (res_id) *res_id = a->cid;
+            if (res_w) *res_w = a->cw;
+            if (res_h) *res_h = a->ch;
+            if (res_fmt) *res_fmt = a->cf;
+            hle_log("hakuX-hle-front", "CUSTOMTEX lookup=alias id=%08x key=%ux%u fmt=%x path=%s",
+                    id, w, h, fmt, path);
+            return true;
         }
     }
 
     /* The texture's host upload format can change with GPU capabilities.
      * Older dumps may therefore have the same ID and original dimensions
-     * under a different f<format> suffix. Match that stable key as a fallback. */
-    DIR *folder = opendir(dir);
-    if (!folder) return true;
-    struct dirent *entry;
+     * under a different f<format> suffix. Match that stable key as a
+     * fallback (in-memory directory index now, in readdir order). */
     char fallback[PATH_MAX] = "";
     uint32_t fallback_id = 0, fallback_w = 0, fallback_h = 0, fallback_fmt = 0;
-    while ((entry = readdir(folder)) != NULL) {
-        uint32_t file_id, file_w, file_h, file_fmt;
-        char tail;
-        if (sscanf(entry->d_name, "tex_%8x_%ux%u_f%x.png%c",
-                   &file_id, &file_w, &file_h, &file_fmt, &tail) != 4 ||
-            file_id != id || file_w != w || file_h != h) {
-            continue;
-        }
+    for (size_t i = 0; i < g_tex_dir_n; i++) {
+        const TexDirEntry *e = &g_tex_dir_entries[i];
+        if (e->id != id || e->w != w || e->h != h) continue;
         char candidate[PATH_MAX];
-        int cn = snprintf(candidate, sizeof(candidate), "%s/%s", dir, entry->d_name);
+        int cn = snprintf(candidate, sizeof(candidate), "%s/%s", dir, e->name);
         if (cn <= 0 || (size_t)cn >= sizeof(candidate) || access(candidate, R_OK) != 0)
             continue;
-        if (file_fmt == fmt) {
+        if (e->fmt == fmt) {
             memcpy(path, candidate, (size_t)cn + 1);
-            closedir(folder);
-            if (res_id) *res_id = file_id;
-            if (res_w) *res_w = file_w;
-            if (res_h) *res_h = file_h;
-            if (res_fmt) *res_fmt = file_fmt;
+            if (res_id) *res_id = e->id;
+            if (res_w) *res_w = e->w;
+            if (res_h) *res_h = e->h;
+            if (res_fmt) *res_fmt = e->fmt;
             hle_log("hakuX-hle-front", "CUSTOMTEX lookup=format-fallback-exact id=%08x key=%ux%u fmt=%x path=%s",
                     id, w, h, fmt, path);
             return true;
         }
         if (!fallback[0]) {
             memcpy(fallback, candidate, (size_t)cn + 1);
-            fallback_id = file_id; fallback_w = file_w;
-            fallback_h = file_h; fallback_fmt = file_fmt;
+            fallback_id = e->id; fallback_w = e->w;
+            fallback_h = e->h; fallback_fmt = e->fmt;
         }
     }
-    closedir(folder);
     if (fallback[0]) {
         memcpy(path, fallback, strlen(fallback) + 1);
         if (res_id) *res_id = fallback_id;
@@ -477,6 +487,82 @@ static bool tex_custom_png_path(char *path, size_t path_size,
             id, w, h, fmt, dir);
     /* Keep the canonical path for a useful "not found" diagnostic. */
     return true;
+}
+
+/* Directory index loader (T1): builds the in-memory tables declared
+ * above, in readdir order (the format fallback takes the first match,
+ * so the order is part of the behaviour). */
+static void tex_custom_index_load(void)
+{
+    const char *dir = getenv("HAKUX_CUSTOM_TEXTURE_DIR");
+    if (!dir || !*dir) return;
+    if (g_tex_index_loaded && g_tex_index_dir && strcmp(dir, g_tex_index_dir) == 0) return;
+    /* New (or first) directory: drop the old index. */
+    free(g_tex_dir_entries); g_tex_dir_entries = NULL; g_tex_dir_n = g_tex_dir_cap = 0;
+    free(g_tex_aliases); g_tex_aliases = NULL; g_tex_aliases_n = g_tex_aliases_cap = 0;
+    free(g_tex_index_dir);
+    g_tex_index_dir = g_strdup(dir);
+    g_tex_index_loaded = true;
+    /* Alias map: the same lines the per-texture scan used to fscanf. */
+    char index_path[PATH_MAX];
+    if (snprintf(index_path, sizeof(index_path), "%s/texture_aliases.txt", dir) < (int)sizeof(index_path)) {
+        FILE *index = fopen(index_path, "r");
+        if (index) {
+            uint32_t aid, aw, ah, af, cid, cw, ch, cf;
+            while (fscanf(index, "%x %ux%u f%x %x %ux%u f%x",
+                          &aid, &aw, &ah, &af, &cid, &cw, &ch, &cf) == 8) {
+                if (g_tex_aliases_n == g_tex_aliases_cap) {
+                    size_t ncap = g_tex_aliases_cap ? g_tex_aliases_cap * 2 : 64;
+                    TexAliasEntry *nbuf = realloc(g_tex_aliases, ncap * sizeof(*nbuf));
+                    if (!nbuf) break;
+                    g_tex_aliases = nbuf;
+                    g_tex_aliases_cap = ncap;
+                }
+                g_tex_aliases[g_tex_aliases_n].aid = aid;
+                g_tex_aliases[g_tex_aliases_n].aw = aw;
+                g_tex_aliases[g_tex_aliases_n].ah = ah;
+                g_tex_aliases[g_tex_aliases_n].af = af;
+                g_tex_aliases[g_tex_aliases_n].cid = cid;
+                g_tex_aliases[g_tex_aliases_n].cw = cw;
+                g_tex_aliases[g_tex_aliases_n].ch = ch;
+                g_tex_aliases[g_tex_aliases_n].cf = cf;
+                g_tex_aliases_n++;
+            }
+            fclose(index);
+        }
+    }
+    /* Directory listing, in readdir order (the format fallback takes the
+     * first match, so the order is part of the behaviour): the same
+     * tex_<id>_<w>x<h>_f<fmt>.png names the old scan matched (sscanf == 4:
+     * nothing after .png). */
+    DIR *folder = opendir(dir);
+    if (folder) {
+        struct dirent *entry;
+        while ((entry = readdir(folder)) != NULL) {
+            uint32_t file_id, file_w, file_h, file_fmt;
+            char tail;
+            if (sscanf(entry->d_name, "tex_%8x_%ux%u_f%x.png%c",
+                       &file_id, &file_w, &file_h, &file_fmt, &tail) != 4)
+                continue;
+            if (g_tex_dir_n == g_tex_dir_cap) {
+                size_t ncap = g_tex_dir_cap ? g_tex_dir_cap * 2 : 256;
+                TexDirEntry *nbuf = realloc(g_tex_dir_entries, ncap * sizeof(*nbuf));
+                if (!nbuf) break;
+                g_tex_dir_entries = nbuf;
+                g_tex_dir_cap = ncap;
+            }
+            g_tex_dir_entries[g_tex_dir_n].id = file_id;
+            g_tex_dir_entries[g_tex_dir_n].w = file_w;
+            g_tex_dir_entries[g_tex_dir_n].h = file_h;
+            g_tex_dir_entries[g_tex_dir_n].fmt = file_fmt;
+            snprintf(g_tex_dir_entries[g_tex_dir_n].name,
+                     sizeof(g_tex_dir_entries[g_tex_dir_n].name), "%s", entry->d_name);
+            g_tex_dir_n++;
+        }
+        closedir(folder);
+    }
+    hle_log("hakuX-hle-front", "CUSTOMTEX index: %zu files, %zu aliases (dir=%s)",
+            g_tex_dir_n, g_tex_aliases_n, dir);
 }
 
 /* Resolve the replacement PNG and confirm the file is readable. False
