@@ -17,6 +17,10 @@
 #include <dirent.h>
 #include <time.h>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 /* ---- arena ------------------------------------------------------------------- */
 
 /* Room in arena a for len bytes (HLE_ARENA_FULL: none even with the GPU
@@ -623,6 +627,179 @@ static bool tex_custom_png_dimensions(uint32_t id, uint32_t fmt, uint32_t key_w,
 
 static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t key_w, uint32_t key_h,
                            uint32_t w, uint32_t h, uint32_t depth, uint32_t levels,
+                           uint32_t faces, uint8_t *dst, uint32_t total);
+
+/* ---- PNG unfilter + conversion (T2) ----------------------------------------- */
+
+/* Undo one row's PNG filter. The dispatch used to sit inside the per-byte
+ * loop (three dead branches per byte); one loop per filter now. The
+ * arithmetic is unchanged from the old loop, byte for byte. */
+static void unfilter_sub_scalar(uint8_t *cur, size_t n, size_t bpp)
+{
+    for (size_t x = 0; x < n; ++x) {
+        unsigned left = x >= bpp ? cur[x - bpp] : 0;
+        cur[x] = (uint8_t)(cur[x] + left);
+    }
+}
+
+static void unfilter_up_scalar(uint8_t *cur, const uint8_t *prev, size_t n)
+{
+    if (!prev) return;
+    for (size_t x = 0; x < n; ++x) cur[x] = (uint8_t)(cur[x] + prev[x]);
+}
+
+static void unfilter_avg_scalar(uint8_t *cur, const uint8_t *prev, size_t n, size_t bpp)
+{
+    for (size_t x = 0; x < n; ++x) {
+        unsigned left = x >= bpp ? cur[x - bpp] : 0;
+        unsigned up = prev ? prev[x] : 0;
+        cur[x] = (uint8_t)(cur[x] + (left + up) / 2);
+    }
+}
+
+static void unfilter_paeth_scalar(uint8_t *cur, const uint8_t *prev, size_t n, size_t bpp)
+{
+    for (size_t x = 0; x < n; ++x) {
+        unsigned left = x >= bpp ? cur[x - bpp] : 0;
+        unsigned up = prev ? prev[x] : 0;
+        unsigned upper_left = prev && x >= bpp ? prev[x - bpp] : 0;
+        int p = (int)left + (int)up - (int)upper_left;
+        int pa = abs(p - (int)left), pb = abs(p - (int)up);
+        int pc = abs(p - (int)upper_left);
+        unsigned predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upper_left;
+        cur[x] = (uint8_t)(cur[x] + predictor);
+    }
+}
+
+#if defined(__aarch64__)
+/* Up: 16 bytes at a time (no dependency along the row). */
+static void unfilter_up_neon(uint8_t *cur, const uint8_t *prev, size_t n)
+{
+    size_t x = 0;
+    for (; x + 16 <= n; x += 16) {
+        vst1q_u8(cur + x, vaddq_u8(vld1q_u8(cur + x), vld1q_u8(prev + x)));
+    }
+    for (; x < n; x++) cur[x] = (uint8_t)(cur[x] + prev[x]);
+}
+
+/* Sub with 4-byte pixels: 16 bytes = 4 pixels; out[j] = raw[j] + out[j-1]
+ * per pixel, as two prefix-sum steps plus the carried pixel. All adds are
+ * byte-wise mod 256, as the PNG filter requires. */
+static void unfilter_sub_neon4(uint8_t *cur, size_t n)
+{
+    uint32_t carry = 0; /* last output pixel (4 bytes) of the previous chunk */
+    size_t x = 0;
+    for (; x + 16 <= n; x += 16) {
+        uint8x16_t v = vld1q_u8(cur + x);
+        uint8x16_t a = vaddq_u8(v, vextq_u8(vdupq_n_u8(0), v, 12));
+        uint8x16_t b = vaddq_u8(a, vextq_u8(vdupq_n_u8(0), a, 8));
+        uint8x16_t o = vaddq_u8(b, vdupq_n_u32(carry));
+        vst1q_u8(cur + x, o);
+        carry = vgetq_lane_u32(vreinterpretq_u32_u8(o), 3);
+    }
+    for (; x < n; x++) {
+        unsigned left = x >= 4 ? cur[x - 4] : 0;
+        cur[x] = (uint8_t)(cur[x] + left);
+    }
+}
+
+/* Sub with 3-byte pixels: 15 bytes = 5 pixels per chunk; the 16th loaded
+ * byte belongs to the next chunk and is never stored. */
+static void unfilter_sub_neon3(uint8_t *cur, size_t n)
+{
+    static const uint8_t bc_idx[16] = {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0};
+    uint32_t carry = 0; /* last output pixel (low 24 bits) of the previous chunk */
+    size_t x = 0;
+    for (; x + 15 <= n; x += 15) {
+        uint8x16_t v = vld1q_u8(cur + x);
+        uint8x16_t a = vaddq_u8(v, vextq_u8(vdupq_n_u8(0), v, 13));
+        uint8x16_t b = vaddq_u8(a, vextq_u8(vdupq_n_u8(0), a, 10));
+        uint8x16_t c = vaddq_u8(b, vextq_u8(vdupq_n_u8(0), b, 4));
+        uint8x16_t o = vaddq_u8(c, vqtbl1q_u8(vdupq_n_u32(carry), vld1q_u8(bc_idx)));
+        uint8_t tmp[16];
+        vst1q_u8(tmp, o);
+        memcpy(cur + x, tmp, 15);
+        carry = (uint32_t)tmp[12] | (uint32_t)tmp[13] << 8 | (uint32_t)tmp[14] << 16;
+    }
+    for (; x < n; x++) {
+        unsigned left = x >= 3 ? cur[x - 3] : 0;
+        cur[x] = (uint8_t)(cur[x] + left);
+    }
+}
+
+/* RGB(A) row to the backend's BGRA row. */
+static void convert_row_neon(const uint8_t *cur, uint8_t *out, uint32_t w, size_t png_bpp)
+{
+    if (png_bpp == 4) {
+        static const uint8_t shuf[16] = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15};
+        uint8x16_t idx = vld1q_u8(shuf);
+        uint32_t x = 0;
+        for (; x + 4 <= w; x += 4) {
+            vst1q_u8(out + (size_t)x * 4, vqtbl1q_u8(vld1q_u8(cur + (size_t)x * 4), idx));
+        }
+        for (; x < w; x++) {
+            const uint8_t *p = cur + (size_t)x * 4;
+            out[x * 4 + 0] = p[2]; out[x * 4 + 1] = p[1]; out[x * 4 + 2] = p[0]; out[x * 4 + 3] = p[3];
+        }
+    } else { /* RGB: deinterleave, swap R/B, store with opaque alpha. */
+        uint32_t x = 0;
+        for (; x + 16 <= w; x += 16) {
+            uint8x16x3_t rgb = vld3q_u8(cur + (size_t)x * 3);
+            uint8x16x4_t bgra;
+            bgra.val[0] = rgb.val[2];
+            bgra.val[1] = rgb.val[1];
+            bgra.val[2] = rgb.val[0];
+            bgra.val[3] = vdupq_n_u8(255);
+            vst4q_u8(out + (size_t)x * 4, bgra);
+        }
+        for (; x < w; x++) {
+            const uint8_t *p = cur + (size_t)x * 3;
+            out[x * 4 + 0] = p[2]; out[x * 4 + 1] = p[1]; out[x * 4 + 2] = p[0]; out[x * 4 + 3] = 255;
+        }
+    }
+}
+#endif /* __aarch64__ */
+
+static void convert_row_scalar(const uint8_t *cur, uint8_t *out, uint32_t w, size_t png_bpp)
+{
+    for (uint32_t x = 0; x < w; ++x) {
+        const uint8_t *pixel = cur + (size_t)x * png_bpp;
+        out[x * 4 + 0] = pixel[2];
+        out[x * 4 + 1] = pixel[1];
+        out[x * 4 + 2] = pixel[0];
+        out[x * 4 + 3] = png_bpp == 4 ? pixel[3] : 255;
+    }
+}
+
+static void unfilter_row(uint8_t *cur, const uint8_t *prev, size_t n, size_t bpp, uint8_t filter)
+{
+    switch (filter) {
+    case 0: break;
+    case 1:
+#if defined(__aarch64__)
+        if (bpp == 4) unfilter_sub_neon4(cur, n);
+        else if (bpp == 3) unfilter_sub_neon3(cur, n);
+        else unfilter_sub_scalar(cur, n, bpp);
+#else
+        unfilter_sub_scalar(cur, n, bpp);
+#endif
+        break;
+    case 2:
+        if (!prev) break;
+#if defined(__aarch64__)
+        unfilter_up_neon(cur, prev, n);
+#else
+        unfilter_up_scalar(cur, prev, n);
+#endif
+        break;
+    case 3: unfilter_avg_scalar(cur, prev, n, bpp); break;
+    case 4: unfilter_paeth_scalar(cur, prev, n, bpp); break;
+    default: break; /* the caller rejects filter > 4 */
+    }
+}
+
+static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t key_w, uint32_t key_h,
+                           uint32_t w, uint32_t h, uint32_t depth, uint32_t levels,
                            uint32_t faces, uint8_t *dst, uint32_t total)
 {
     if (!w || !h || depth != 1 || faces != 1) return false; /* PNG replaces the base level; the caller builds the mip chain from it. */
@@ -704,31 +881,15 @@ static bool tex_custom_png(uint32_t id, uint32_t fmt, uint32_t key_w, uint32_t k
             uint8_t *cur = row + 1;
             const uint8_t *prev = y ? raw + (size_t)(y - 1) * (source_stride + 1) + 1 : NULL;
             if (filter > 4) { ok = false; break; }
-            /* Undo PNG filters using the encoded pixel's actual byte width. */
-            for (size_t x = 0; x < source_stride; ++x) {
-                unsigned left = x >= filter_bpp ? cur[x - filter_bpp] : 0;
-                unsigned up = prev ? prev[x] : 0;
-                unsigned upper_left = prev && x >= filter_bpp ? prev[x - filter_bpp] : 0;
-                unsigned predictor = 0;
-                if (filter == 1) predictor = left;
-                else if (filter == 2) predictor = up;
-                else if (filter == 3) predictor = (left + up) / 2;
-                else if (filter == 4) {
-                    int p = (int)left + (int)up - (int)upper_left;
-                    int pa = abs(p - (int)left), pb = abs(p - (int)up);
-                    int pc = abs(p - (int)upper_left);
-                    predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upper_left;
-                }
-                cur[x] = (uint8_t)(cur[x] + predictor);
-            }
+            /* Undo the row's PNG filter using the encoded pixel's actual
+             * byte width, then convert the row to BGRA. */
+            unfilter_row(cur, prev, source_stride, filter_bpp, filter);
             uint8_t *out = dst + (size_t)y * w * 4;
-            for (uint32_t x = 0; x < w; ++x) {
-                const uint8_t *pixel = cur + (size_t)x * png_bpp;
-                out[x * 4 + 0] = pixel[2];
-                out[x * 4 + 1] = pixel[1];
-                out[x * 4 + 2] = pixel[0];
-                out[x * 4 + 3] = png_bpp == 4 ? pixel[3] : 255;
-            }
+#if defined(__aarch64__)
+            convert_row_neon(cur, out, w, png_bpp);
+#else
+            convert_row_scalar(cur, out, w, png_bpp);
+#endif
         }
     }
     free(raw);
@@ -850,6 +1011,64 @@ static uint32_t tex_mip_levels(uint32_t w, uint32_t h)
  * at a distance), which anisotropy cannot fix without levels to work on.
  * The sampler already asks for mipmaps whenever the game requests a mip
  * filter; with the chain present it finally has levels to sample. */
+static void mip_level_scalar(const uint8_t *prev, uint32_t pw, uint32_t ph,
+                             uint8_t *cur, uint32_t cw, uint32_t ch)
+{
+    for (uint32_t y = 0; y < ch; y++) {
+        const uint32_t sy0 = MIN(2 * y, ph - 1), sy1 = MIN(2 * y + 1, ph - 1);
+        for (uint32_t x = 0; x < cw; x++) {
+            const uint32_t sx0 = MIN(2 * x, pw - 1), sx1 = MIN(2 * x + 1, pw - 1);
+            uint8_t *d = cur + ((size_t)y * cw + x) * 4;
+            for (unsigned c = 0; c < 4; c++) {
+                const unsigned s = prev[((size_t)sy0 * pw + sx0) * 4 + c] +
+                                   prev[((size_t)sy0 * pw + sx1) * 4 + c] +
+                                   prev[((size_t)sy1 * pw + sx0) * 4 + c] +
+                                   prev[((size_t)sy1 * pw + sx1) * 4 + c];
+                d[c] = (uint8_t)((s + 2) / 4);
+            }
+        }
+    }
+}
+
+#if defined(__aarch64__)
+/* One 2x2 box-filter level, NEON: two output pixels per step. Even widths
+ * only (2x+1 < pw and 2y+1 < ph for every output pixel), so no clamping is
+ * needed here. Bit-exact with the scalar loop: (s + 2) / 4 per channel. */
+static void mip_level_neon(const uint8_t *prev, uint32_t pw,
+                           uint8_t *cur, uint32_t cw, uint32_t ch)
+{
+    static const uint8_t ev_idx[16] = {0, 1, 2, 3, 8, 9, 10, 11, 0, 0, 0, 0, 0, 0, 0, 0};
+    static const uint8_t od_idx[16] = {4, 5, 6, 7, 12, 13, 14, 15, 0, 0, 0, 0, 0, 0, 0, 0};
+    uint8x16_t evi = vld1q_u8(ev_idx);
+    uint8x16_t odi = vld1q_u8(od_idx);
+    for (uint32_t y = 0; y < ch; y++) {
+        const uint8_t *r0 = prev + (size_t)(2 * y) * pw * 4;
+        const uint8_t *r1 = prev + (size_t)(2 * y + 1) * pw * 4;
+        uint8_t *d = cur + (size_t)y * cw * 4;
+        uint32_t x = 0;
+        for (; x + 2 <= cw; x += 2) {
+            uint8x16_t a0 = vld1q_u8(r0 + (size_t)(2 * x) * 4);
+            uint8x16_t a1 = vld1q_u8(r1 + (size_t)(2 * x) * 4);
+            uint16x8_t s = vaddl_u8(vget_low_u8(vqtbl1q_u8(a0, evi)),
+                                    vget_low_u8(vqtbl1q_u8(a0, odi)));
+            s = vaddq_u16(s, vaddl_u8(vget_low_u8(vqtbl1q_u8(a1, evi)),
+                                      vget_low_u8(vqtbl1q_u8(a1, odi))));
+            vst1_u8(d + (size_t)x * 4, vrshrn_n_u16(s, 2));
+        }
+        /* Odd output width: the last pixel is scalar (same arithmetic). */
+        for (; x < cw; x++) {
+            for (unsigned c = 0; c < 4; c++) {
+                const unsigned s = r0[(size_t)(2 * x) * 4 + c] +
+                                   r0[(size_t)(2 * x + 1) * 4 + c] +
+                                   r1[(size_t)(2 * x) * 4 + c] +
+                                   r1[(size_t)(2 * x + 1) * 4 + c];
+                d[(size_t)x * 4 + c] = (uint8_t)((s + 2) / 4);
+            }
+        }
+    }
+}
+#endif /* __aarch64__ */
+
 static void tex_custom_png_mip_chain(uint8_t *base, uint32_t w, uint32_t h, uint32_t levels)
 {
     uint8_t *prev = base;
@@ -858,20 +1077,14 @@ static void tex_custom_png_mip_chain(uint8_t *base, uint32_t w, uint32_t h, uint
     for (uint32_t l = 1; l < levels; l++) {
         uint32_t cw = MAX(pw >> 1, 1u), ch = MAX(ph >> 1, 1u);
         uint8_t *cur = base + off;
-        for (uint32_t y = 0; y < ch; y++) {
-            const uint32_t sy0 = MIN(2 * y, ph - 1), sy1 = MIN(2 * y + 1, ph - 1);
-            for (uint32_t x = 0; x < cw; x++) {
-                const uint32_t sx0 = MIN(2 * x, pw - 1), sx1 = MIN(2 * x + 1, pw - 1);
-                uint8_t *d = cur + ((size_t)y * cw + x) * 4;
-                for (unsigned c = 0; c < 4; c++) {
-                    const unsigned s = prev[((size_t)sy0 * pw + sx0) * 4 + c] +
-                                       prev[((size_t)sy0 * pw + sx1) * 4 + c] +
-                                       prev[((size_t)sy1 * pw + sx0) * 4 + c] +
-                                       prev[((size_t)sy1 * pw + sx1) * 4 + c];
-                    d[c] = (uint8_t)((s + 2) / 4);
-                }
-            }
-        }
+#if defined(__aarch64__)
+        if ((pw & 1) == 0 && (ph & 1) == 0)
+            mip_level_neon(prev, pw, cur, cw, ch);
+        else
+            mip_level_scalar(prev, pw, ph, cur, cw, ch);
+#else
+        mip_level_scalar(prev, pw, ph, cur, cw, ch);
+#endif
         prev = cur;
         off += (size_t)cw * ch * 4;
         pw = cw;
