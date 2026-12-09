@@ -565,6 +565,10 @@ void nc_kernel_request_stop(NcKernel *k, NcFrame *f, const char *fmt, ...)
     vsnprintf(k->stop_reason, sizeof(k->stop_reason), fmt, ap);
     va_end(ap);
     k->stop = true;
+    /* The core is done: the hang monitor's frame window never closes now,
+     * so stop its sampling — it would keep reporting the dead vCPU's EIP
+     * as "guest CPU-bound" once a second. A later swap reopens it. */
+    hle_hitch_pause();
 }
 
 /* The last kernel calls, for fault reports. */

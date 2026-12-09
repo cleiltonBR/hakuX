@@ -63,14 +63,29 @@ enum { CONTINUE_EXECUTION, CONTINUE_SEARCH, NESTED_EXCEPTION, COLLIDED_UNWIND };
 /* A level's guest frame, from its base up:
  *   +0   return address, the SEH-return stub (ESP as the handler starts)
  *   +4   ExceptionRecord, EstablisherFrame, ContextRecord, DispatcherContext
- *   +20  DispatcherContext: the frame a nested raise or collided unwind reports
- *   +24  the kernel's registration around the call: Next, Handler, the frame
+ *   +20  DISPATCHER_CONTEXT (ControlPc, ImageBase, FunctionEntry,
+ *        EstablisherFrame, ContextRecord, LanguageHandler, HandlerData,
+ *        HistoryTable, ScopeIndex, Fill0), as RtlpExecuteHandler2 builds it
+ *   +60  the frame a nested raise or collided unwind reports
+ *   +64  the kernel's registration around the call: Next, Handler, the frame
  *        being handled
- *   +36  CONTEXT; then the EXCEPTION_RECORD of an unwind given none, then
+ *   +76  CONTEXT; then the EXCEPTION_RECORD of an unwind given none, then
  *        the EXCEPTION_RECORD of a page fault raised here */
 #define LV_DISP 20
-#define LV_REG  24
-#define LV_CTX  36
+#define DC_SIZE 40
+#define DC_CONTROLPC 0
+#define DC_IMAGEBASE 4
+#define DC_FUNCENTRY 8
+#define DC_ESTABLISHER 12
+#define DC_CONTEXT 16
+#define DC_LANGUAGEHANDLER 20
+#define DC_HANDLERDATA 24
+#define DC_HISTORYTABLE 28
+#define DC_SCOPEINDEX 32
+#define DC_FILL0 36
+#define LV_NEST (LV_DISP + DC_SIZE)
+#define LV_REG  (LV_NEST + 4)
+#define LV_CTX  (LV_REG + 12)
 #define LV_REC  (LV_CTX + CX_SIZE)
 #define LV_FREC (LV_REC + ER_SIZE)
 #define LV_SIZE (LV_FREC + ER_SIZE)
@@ -93,6 +108,138 @@ static uint32_t chain_head(NcKernel *k)
 static void set_chain_head(NcKernel *k, uint32_t reg)
 {
     wr(k, k->kpcr_va, reg);
+}
+
+/* A guarded guest dword read: rd() reads the host reservation straight, so
+ * an unmapped VA would return whatever the reservation holds there. */
+static bool grd(NcKernel *k, uint32_t va, uint32_t *out)
+{
+    if (nc_vm_phys(k->vm, va) == UINT32_MAX || nc_vm_phys(k->vm, va + 3) == UINT32_MAX) {
+        return false;
+    }
+    *out = rd(k, va);
+    return true;
+}
+
+/* A RUNTIME_FUNCTION, 20 bytes: BeginAddress, EndAddress, ExceptionHandler,
+ * HandlerData, PrologEndAddress — RVAs, as the PE .pdata section holds
+ * them. */
+#define RF_BEGIN 0
+#define RF_END 4
+#define RF_HANDLERDATA 12
+#define RF_SIZE 20
+
+/* The title image's exception directory (.pdata), as RtlLookupFunctionEntry
+ * reads it: the PE header the XBE carries at its PE base address (XBE
+ * header +0x13C) names the exception directory (data directory 3), whose
+ * RUNTIME_FUNCTION entries hold the scope table __except_handler3 reads as
+ * DispatcherContext->HandlerData. Parsed once per title; no table when the
+ * image carries no directory or its table is not mapped, in which case the
+ * dispatch falls back to the old stub (HandlerData 0) — the handler then
+ * declines exactly as it did before this change. */
+static uint32_t s_exc_for_base, s_exc_pe, s_exc_dir_va, s_exc_dir_size;
+static uint32_t s_exc_table, s_exc_count, s_exc_image;
+static bool s_exc_tried;
+
+static bool exc_table(NcKernel *k)
+{
+    /* The identity of the loaded image: its PE header and exception
+     * directory. The XBE base alone does not identify it — the dashboard
+     * and the title both load at 0x10000 — so a title switch re-parses.
+     * The table is remembered per image; a table not mapped yet (the
+     * .pdata section is demand-loaded) is re-checked on the next dispatch. */
+    uint32_t pe = 0, image_base = 0, dir_va = 0, dir_size = 0;
+    bool ok = false;
+    uint32_t v, e_lfanew;
+    if (k->xbe_base && grd(k, k->xbe_base + 0x13C, &v) && v) { /* XBE header +0x13C: PE base */
+        pe = v;
+        if (grd(k, pe, &v) && v == 0x5A4Du /* "MZ" */ && grd(k, pe + 0x3C, &e_lfanew) &&
+            e_lfanew <= 0x1000 && grd(k, pe + e_lfanew, &v) && v == 0x00004550u /* "PE\0\0" */ &&
+            grd(k, pe + e_lfanew + 24, &v) && (v & 0xFFFF) == 0x10Bu /* PE32 */) {
+            const uint32_t opt = pe + e_lfanew + 24;
+            if (!grd(k, opt + 28, &image_base) || !image_base) {
+                image_base = k->xbe_base;
+            }
+            if (grd(k, opt + 96 + 3 * 8, &dir_va) && grd(k, opt + 96 + 3 * 8 + 4, &dir_size) &&
+                dir_va && dir_size >= RF_SIZE && dir_size <= RF_SIZE * 65536) {
+                ok = true;
+            }
+        }
+    }
+    if (!ok) {
+        if (!s_exc_tried || s_exc_for_base != k->xbe_base || s_exc_pe != pe ||
+            s_exc_dir_va != dir_va || s_exc_dir_size != dir_size) {
+            nc_log("hakuX-native", "seh: no exception directory for the image at %08x (pe %08x)",
+                   k->xbe_base, pe);
+        }
+        s_exc_tried = true;
+        s_exc_for_base = k->xbe_base;
+        s_exc_pe = pe;
+        s_exc_dir_va = dir_va;
+        s_exc_dir_size = dir_size;
+        s_exc_table = 0;
+        return false;
+    }
+    if (s_exc_tried && s_exc_for_base == k->xbe_base && s_exc_pe == pe && s_exc_table &&
+        s_exc_dir_va == dir_va && s_exc_dir_size == dir_size) {
+        return true; /* same image, same table */
+    }
+    const uint32_t table = image_base + dir_va;
+    const uint32_t count = dir_size / RF_SIZE;
+    /* The table must be mapped: the .pdata section is demand-loaded, and a
+     * dispatch must not read the host reservation where it is not backed. */
+    for (uint32_t p = table & ~(NC_PAGE - 1); p < table + count * RF_SIZE; p += NC_PAGE) {
+        if (nc_vm_phys(k->vm, p) == UINT32_MAX) {
+            nc_log("hakuX-native", "seh: exception table at %08x not mapped", table);
+            s_exc_tried = true;
+            s_exc_for_base = k->xbe_base;
+            s_exc_pe = pe;
+            s_exc_table = 0;
+            return false;
+        }
+    }
+    s_exc_tried = true;
+    s_exc_for_base = k->xbe_base;
+    s_exc_pe = pe;
+    s_exc_dir_va = dir_va;
+    s_exc_dir_size = dir_size;
+    s_exc_table = table;
+    s_exc_count = count;
+    s_exc_image = image_base;
+    nc_log("hakuX-native", "seh: exception table: %u entries at %08x (image %08x)", count, table,
+           image_base);
+    return true;
+}
+
+/* The RUNTIME_FUNCTION containing control_pc, as RtlLookupFunctionEntry:
+ * 0 when the image has no exception directory, the PC is outside it, or
+ * the table is not mapped. *handler_data gets the scope-table VA,
+ * *image_base the base the RVAs are relative to. */
+static uint32_t lookup_function_entry(NcKernel *k, uint32_t control_pc, uint32_t *handler_data,
+                                      uint32_t *image_base)
+{
+    *handler_data = 0;
+    *image_base = k->xbe_base;
+    if (!exc_table(k) || control_pc < s_exc_image) {
+        return 0;
+    }
+    *image_base = s_exc_image;
+    const uint32_t rva = control_pc - s_exc_image;
+    uint32_t lo = 0, hi = s_exc_count; /* entries are sorted by BeginAddress */
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        const uint32_t e = s_exc_table + mid * RF_SIZE;
+        const uint32_t begin = rd(k, e + RF_BEGIN), end = rd(k, e + RF_END);
+        if (rva < begin) {
+            hi = mid;
+        } else if (rva >= end) {
+            lo = mid + 1;
+        } else {
+            *handler_data = s_exc_image + rd(k, e + RF_HANDLERDATA);
+            return e;
+        }
+    }
+    return 0;
 }
 
 /* The CONTEXT a dispatch or unwind starts from: the caller's registers,
@@ -208,6 +355,10 @@ static void unhandled(NcKernel *k, NcFrame *f, NcSeh *l, const char *why)
     nc_kernel_request_stop(k, f, "seh: unhandled exception %08x at %08x (%s)%s%s", rd(k, l->rec + ER_CODE),
                            rd(k, l->rec + ER_ADDRESS), why, rd(k, l->rec + ER_CODE) == CXX_EXCEPTION ? ", C++ " : "",
                            rd(k, l->rec + ER_CODE) == CXX_EXCEPTION ? cxx_type(k, l->rec, type, sizeof(type)) : "");
+    /* An unhandled exception ends the title, as on the Xbox: with quit set,
+     * nativeGetQuit closes the game instead of leaving its last frame
+     * frozen on screen. */
+    k->quit = true;
 }
 
 /* Calls the handler of the level's registration, or ends the level. */
@@ -242,12 +393,28 @@ static void step(NcKernel *k, NcFrame *f, NcThread *t)
         return;
     }
     const uint32_t b = l->base;
+    /* The DISPATCHER_CONTEXT, as RtlpExecuteHandler2 builds it: the
+     * function entry of the faulting PC, whose HandlerData is the scope
+     * table __except_handler3 dispatches on. Without it the handler sees
+     * no __try scope and declines every exception. */
+    const uint32_t control_pc = rd(k, l->ctx + CX_EIP);
+    uint32_t handler_data = 0, image_base = 0;
+    const uint32_t func_entry = lookup_function_entry(k, control_pc, &handler_data, &image_base);
     wr(k, b, k->seh_return_va);
     wr(k, b + 4, l->rec);
     wr(k, b + 8, l->reg);
     wr(k, b + 12, l->ctx);
     wr(k, b + 16, b + LV_DISP);
-    wr(k, b + LV_DISP, 0);
+    wr(k, b + LV_DISP + DC_CONTROLPC, control_pc);
+    wr(k, b + LV_DISP + DC_IMAGEBASE, image_base);
+    wr(k, b + LV_DISP + DC_FUNCENTRY, func_entry);
+    wr(k, b + LV_DISP + DC_ESTABLISHER, l->reg);
+    wr(k, b + LV_DISP + DC_CONTEXT, l->ctx);
+    wr(k, b + LV_DISP + DC_LANGUAGEHANDLER, rd(k, l->reg + 4));
+    wr(k, b + LV_DISP + DC_HANDLERDATA, handler_data);
+    wr(k, b + LV_DISP + DC_HISTORYTABLE, 0);
+    wr(k, b + LV_DISP + DC_SCOPEINDEX, 0);
+    wr(k, b + LV_DISP + DC_FILL0, 0);
     wr(k, b + LV_REG, chain_head(k));
     wr(k, b + LV_REG + 4, l->unwind ? k->seh_collided_va : k->seh_nested_va);
     wr(k, b + LV_REG + 8, l->reg);
@@ -389,7 +556,16 @@ static void handler_returned(NcKernel *k, NcFrame *f)
     }
     NcSeh *l = &t->seh[t->nseh - 1];
     set_chain_head(k, rd(k, l->base + LV_REG)); /* the kernel's registration goes */
-    const uint32_t disp = nc_frame_gpr(f, NC_EAX), reported = rd(k, l->base + LV_DISP);
+    const uint32_t disp = nc_frame_gpr(f, NC_EAX), reported = rd(k, l->base + LV_NEST);
+    static unsigned s_hret_logged;
+    if (s_hret_logged++ < 64) {
+        nc_log("hakuX-native", "seh: handler %08x returned %u (%s)%s", rd(k, l->reg + 4), disp,
+               disp == CONTINUE_EXECUTION ? "continue execution" :
+               disp == CONTINUE_SEARCH ? "continue search" :
+               disp == NESTED_EXCEPTION ? "nested exception" :
+               disp == COLLIDED_UNWIND ? "collided unwind" : "invalid",
+               l->unwind ? " (unwind)" : "");
+    }
     uint32_t flags = rd(k, l->rec + ER_FLAGS);
     if (!l->unwind) {
         if (l->nested == l->reg) {
@@ -445,7 +621,9 @@ static void own_handler(NcKernel *k, NcFrame *f, bool unwind)
     const bool unwinding = rd(k, rec + ER_FLAGS) & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND);
     uint32_t r = CONTINUE_SEARCH;
     if (unwinding == unwind) {
-        wr(k, dctx, rd(k, frame + 8));
+        /* The reported frame goes in the level's scratch slot past the
+         * DISPATCHER_CONTEXT, not in the context itself. */
+        wr(k, dctx + DC_SIZE, rd(k, frame + 8));
         r = unwind ? COLLIDED_UNWIND : NESTED_EXCEPTION;
     }
     nc_frame_set_gpr(f, NC_EAX, r);
