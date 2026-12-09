@@ -74,6 +74,12 @@ reshade::vulkan::object_data<VK_OBJECT_TYPE_SWAPCHAIN_KHR> *g_sc = nullptr;
 reshade::runtime *g_runtime = nullptr;
 VkSwapchainKHR g_current_sc = VK_NULL_HANDLE;
 bool g_runtime_failed = false; /* set when creation/init fails: do not retry every present */
+/* object_data* registered for each swapchain image, keyed by handle:
+ * GetPrivateData on a dead surface can return garbage with apparent
+ * success (SIGABRT 2026-12-08: free() of string bytes in the destroy
+ * loop), so the loop validates the read-back value against this record
+ * before deleting anything. Cleared together with g_sc. */
+std::unordered_map<VkImage, reshade::vulkan::object_data<VK_OBJECT_TYPE_IMAGE> *> g_registered_images;
 /* Why the runtime failed to create (short code for the list status and
  * the log): set at each failure point in on_swapchain. */
 std::string g_runtime_fail_reason;
@@ -363,16 +369,48 @@ void destroy_runtime_locked(const char *reason)
         g_current_sc = VK_NULL_HANDLE;
         const size_t nimg = sc_obj->_back_buffers.size();
         if (g_device != nullptr) {
-            for (VkImage image : sc_obj->_back_buffers) {
+            size_t skipped = 0;
+            for (size_t i = 0; i < nimg; ++i) {
+                VkImage image = sc_obj->_back_buffers[i];
                 try {
-                    g_device->unregister_object<VK_OBJECT_TYPE_IMAGE>(image);
+                    /* Validate before deleting: after a surface loss
+                     * the driver can hand back garbage with apparent
+                     * success (SIGABRT 2026-12-08, free() of string
+                     * bytes from a dead swapchain image slot). The
+                     * read goes through the device's own dispatch
+                     * table and slot — the same path register and
+                     * unregister use — and is checked against the
+                     * pointer saved at registration time. */
+                    auto it = g_registered_images.find(image);
+                    reshade::vulkan::object_data<VK_OBJECT_TYPE_IMAGE> *expected =
+                        (it != g_registered_images.end()) ? it->second : nullptr;
+                    reshade::vulkan::object_data<VK_OBJECT_TYPE_IMAGE> *stored =
+                        g_device->get_private_data_for_object<VK_OBJECT_TYPE_IMAGE, true>(image);
+                    if (expected != nullptr && stored == expected) {
+                        g_device->unregister_object<VK_OBJECT_TYPE_IMAGE>(image);
+                    } else {
+                        /* 0 = already destroyed (e.g. by on_reset);
+                         * anything else = garbage from a dead surface.
+                         * Either way do NOT delete: a leaked
+                         * object_data (~100 bytes) is a lesser evil
+                         * than a crash. Just clear the slot. */
+                        if (stored != nullptr)
+                            LOGE("destroy runtime (%s): imagem %zu (%p): dado privado corrompido %p (esperado %p), pulando delete",
+                                 reason, i, (void *)image, (void *)stored, (void *)expected);
+                        else
+                            LOGW("destroy runtime (%s): imagem %zu (%p): dado privado ja zerado, pulando delete",
+                                 reason, i, (void *)image);
+                        g_device->unregister_object<VK_OBJECT_TYPE_IMAGE, false>(image);
+                        ++skipped;
+                    }
                 } catch (const std::exception &e) {
                     LOGE("destroy runtime (%s): excecao em unregister imagem: %s", reason, e.what());
                 } catch (...) {
                     LOGE("destroy runtime (%s): excecao desconhecida em unregister imagem", reason);
                 }
+                g_registered_images.erase(image);
             }
-            LOGI("destroy runtime (%s): %zu imagem(ns) sem registro", reason, nimg);
+            LOGI("destroy runtime (%s): %zu imagem(ns) sem registro (%zu pulada(s))", reason, nimg, skipped);
         }
         /* The vendored ~api_object_impl asserts _private_data.empty():
          * log how many private entries the swapchain object still
@@ -569,7 +607,8 @@ void reshade_hakux_on_swapchain(VkSwapchainKHR sc,
         data.create_info.usage = ci->imageUsage;
         data.create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         data.create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        g_device->register_object<VK_OBJECT_TYPE_IMAGE>(image, std::move(data));
+        g_registered_images[image] =
+            g_device->register_object<VK_OBJECT_TYPE_IMAGE>(image, std::move(data));
     }
     LOGI("registered %u swapchain image(s) with the ReShade device (%ux%u, format %d)",
          count, ci->imageExtent.width, ci->imageExtent.height, (int)ci->imageFormat);
