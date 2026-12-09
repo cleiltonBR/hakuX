@@ -86,6 +86,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
   private var hitchView: TextView? = null
   private var nisView: TextView? = null
   private var lsfgView: TextView? = null
+  private var texView: TextView? = null
   /* the settings' overlays, read as the game comes back (onResume) */
   private var fpsOn = false
   private var ramOn = false
@@ -94,6 +95,11 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
   private var casOn = true
   private var gpuOn = true
   private var lsfgOverlayOn = true
+  private var customTexOn = true
+  /* Transient "N texturas personalizadas carregadas" toast: the count the
+   * last poll saw, and the count already toasted for (0: none yet). */
+  private var customTexLastSeen = 0
+  private var customTexToastedFor = 0
   private var hitchesOn = false
   private val fpsHandler = Handler(Looper.getMainLooper())
   /** The overlays' redraws and the game's GPU work (the controls' and the lines below). */
@@ -181,6 +187,21 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
           v.text = ""
         }
         v.setTextColor(Color.rgb(16, 124, 16))
+      }
+      texView?.let { v ->
+        val t = nativeGetCustomTexStats()
+        val count = if (t != null && t.size >= 1) t[0].toInt() else 0
+        v.text = getString(R.string.custom_tex_counter, count)
+        v.setTextColor(Color.rgb(16, 124, 16))
+        /* Transient message: once the count settles (same value on two
+         * consecutive polls), show it once for that count. The fixed
+         * counter above keeps showing; the toast does not repeat. */
+        if (count > 0 && count == customTexLastSeen && count != customTexToastedFor) {
+          customTexToastedFor = count
+          Toast.makeText(this, getString(R.string.custom_tex_loaded, count), Toast.LENGTH_LONG).show()
+        }
+        if (count == 0) customTexToastedFor = 0
+        customTexLastSeen = count
       }
       hitchView?.takeIf { hitchesOn }?.let { v ->
         v.setTextColor(Color.rgb(16, 124, 16))
@@ -868,6 +889,30 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     mLayout?.addView(nis, nisParams)
     nisView = nis
 
+    /* Custom-texture counter (T0): one line under the FSR/NIS/CAS/GPU
+     * block, same style. Hidden by the quick menu's "Informações na
+     * tela" toggle; the transient toast does not depend on it. */
+    val tex = TextView(this).apply {
+      id = View.generateViewId()
+      text = getString(R.string.custom_tex_counter, 0)
+      setTextColor(Color.rgb(16, 124, 16))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+      letterSpacing = 0.025f
+      setPadding(0, 0, 0, 0)
+      maxLines = 1
+    }
+    val texParams = RelativeLayout.LayoutParams(
+      RelativeLayout.LayoutParams.WRAP_CONTENT,
+      RelativeLayout.LayoutParams.WRAP_CONTENT,
+    ).apply {
+      addRule(RelativeLayout.BELOW, nis.id)
+      addRule(RelativeLayout.ALIGN_PARENT_START)
+      topMargin = 4
+    }
+    mLayout?.addView(tex, texParams)
+    texView = tex
+
     // Match the existing performance overlays and anchor LSFG at the upper-right.
     val lsfg = TextView(this).apply {
       id = View.generateViewId()
@@ -904,10 +949,12 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     casOn = prefs.getBoolean("overlay_show_cas", true)
     gpuOn = prefs.getBoolean("overlay_show_gpu", true)
     lsfgOverlayOn = prefs.getBoolean("overlay_show_lsfg", true)
+    customTexOn = prefs.getBoolean("overlay_show_custom_tex", true)
     hitchesOn = BuildConfig.DEBUG && prefs.getBoolean(PREF_SHOW_HITCHES, true)
     fpsView?.visibility = if (fpsOn || ramOn) View.VISIBLE else View.GONE
     nisView?.visibility = if (fsrOn || nisOn || casOn || gpuOn) View.VISIBLE else View.GONE
     lsfgView?.visibility = if (lsfgOverlayOn) View.VISIBLE else View.GONE
+    texView?.visibility = if (customTexOn) View.VISIBLE else View.GONE
     hitchView?.visibility = if (hitchesOn) View.VISIBLE else View.GONE
   }
 
@@ -2422,6 +2469,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         OverlayChoice("CAS", "overlay_show_cas", true),
         OverlayChoice("GPU e diagnóstico", "overlay_show_gpu", true),
         OverlayChoice("Overlay do LSFG", "overlay_show_lsfg", true),
+        OverlayChoice("Texturas personalizadas", "overlay_show_custom_tex", true),
       )
       val overlayRows = mutableListOf<SwitchRow>()
       var hitchesRow: SwitchRow? = null
@@ -2467,7 +2515,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
         add(MenuEntry("edit", MenuIconKind.CHIP, getString(R.string.overlay_menu_edit), "Posição e tamanho dos controles"))
         add(MenuEntry("showControls", MenuIconKind.DIAMOND, "Mostrar controles", if (shown) "Ocultar os controles na tela" else "Mostrar os controles na tela"))
         add(MenuEntry("players", MenuIconKind.GEAR_PLUS, getString(R.string.overlay_menu_controllers), "Configurar jogadores conectados"))
-        add(MenuEntry("overlay", MenuIconKind.INFO, "Informações na tela", "FPS, RAM, FSR, NIS, CAS e GPU"))
+        add(MenuEntry("overlay", MenuIconKind.INFO, "Informações na tela", "FPS, RAM, FSR, NIS, CAS, GPU e texturas"))
         add(MenuEntry("graphics", MenuIconKind.MONITOR, "Imagem e gráficos", "FSR 1.0, CAS, NIS, resolução e filtros"))
         add(MenuEntry("postfx", MenuIconKind.SPARKLE, "Pós-processamento", "ReShade: efeitos .fx com parâmetros"))
         add(MenuEntry("lsfg", MenuIconKind.TEXT_LSFG, "LSFG • Geração de quadros", "Multiplicador, desempenho e Flow Scale"))
@@ -3485,6 +3533,9 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     /** fps, average frame time (ms), last frame time (ms), 1 if push-buffer decoding renders. */
     @JvmStatic
     external fun nativeGetFrameStats(): FloatArray?
+    /** Custom-texture load stats (T0): [replaced, total ms, resolve ms, hash ms, decode ms, mips ms, probes]. */
+    @JvmStatic
+    external fun nativeGetCustomTexStats(): FloatArray?
 
     /** Measured LSFG input and total output FPS from successful Vulkan presents. */
     @JvmStatic

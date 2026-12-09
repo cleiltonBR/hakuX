@@ -186,6 +186,8 @@
   <string name="settings_prebuild_shaders">Compilar os shaders em cache antes de iniciar</string>
   <string name="settings_prebuild_shaders_desc">Compila os shaders que o jogo já usou antes, antes de ele iniciar, para que estejam prontos quando ele precisar deles.</string>
   <string name="shader_build_progress">Compilando shaders %1$d / %2$d</string>
+  <string name="custom_tex_loaded">%1$d texturas personalizadas carregadas</string>
+  <string name="custom_tex_counter">Texturas: %1$d</string>
   <string name="settings_applies_next_start">Vale a partir da próxima vez que o jogo iniciar.</string>
   <string name="settings_aspect">Proporção de tela</string>
   <string name="settings_aspect_auto">Automática (a do próprio jogo; 16:9 quando o console está em widescreen)</string>

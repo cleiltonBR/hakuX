@@ -32,6 +32,7 @@
 #include "native/net/net.h"
 #include "native/state/save.h"
 #include "native/hle/hle_native.h"
+#include "hw/xbox/hle/pb/pbres.h"
 #include "hw/xbox/hle/tex/tex_dump.h"
 
 #include <SDL3/SDL.h>
@@ -376,6 +377,31 @@ EXPORT JNIEXPORT jfloatArray JNICALL Java_com_rfandango_haku_1x_NativeCoreActivi
     jfloatArray a = (*env)->NewFloatArray(env, 4);
     if (a) {
         (*env)->SetFloatArrayRegion(env, a, 0, 4, v);
+    }
+    return a;
+}
+
+/* Custom-texture load statistics for the in-game overlay (T0): how many
+ * custom textures were loaded and how long each phase took, in ms.
+ * [0] replaced textures, [1] total ms, [2] resolve ms, [3] hash ms,
+ * [4] decode ms, [5] mips ms, [6] probes. */
+EXPORT JNIEXPORT jfloatArray JNICALL Java_com_rfandango_haku_1x_NativeCoreActivity_nativeGetCustomTexStats(JNIEnv *env,
+                                                                                                       jclass cls)
+{
+    uint32_t replaced = 0, probes = 0;
+    uint64_t total_ns = 0, resolve_ns = 0, hash_ns = 0, decode_ns = 0, mips_ns = 0;
+    hle_customtex_stats(&replaced, &total_ns, &resolve_ns, &hash_ns, &decode_ns, &mips_ns, &probes);
+    float v[7];
+    v[0] = (float)replaced;
+    v[1] = (float)total_ns / 1000000.0f;
+    v[2] = (float)resolve_ns / 1000000.0f;
+    v[3] = (float)hash_ns / 1000000.0f;
+    v[4] = (float)decode_ns / 1000000.0f;
+    v[5] = (float)mips_ns / 1000000.0f;
+    v[6] = (float)probes;
+    jfloatArray a = (*env)->NewFloatArray(env, 7);
+    if (a) {
+        (*env)->SetFloatArrayRegion(env, a, 0, 7, v);
     }
     return a;
 }
