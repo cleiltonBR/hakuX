@@ -15,6 +15,7 @@
 #include "hw/xbox/hle/vk/back.h"
 #include "hw/xbox/hle/vk/guest_ram.h"
 #include <dirent.h>
+#include <time.h>
 
 /* ---- arena ------------------------------------------------------------------- */
 
@@ -285,6 +286,74 @@ static uint32_t png_be32(const uint8_t *p)
 {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
            (uint32_t)p[2] << 8 | (uint32_t)p[3];
+}
+
+/* ---- custom-texture load stats (T0) --------------------------------------- */
+
+/* Monotonic time in nanoseconds (a vDSO call on Android; never jumps). */
+static uint64_t customtex_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+/* Replacements this epoch (distinct guest keys; reset by tex_flush, i.e. a
+ * Load State, so the counter shows what the current state load loaded),
+ * the accumulated time per phase, and the probe count — for the overlay
+ * counter, the load message and the per-phase log. */
+static uint32_t g_customtex_replaced;
+static uint32_t g_customtex_probes;
+static uint64_t g_customtex_resolve_ns, g_customtex_hash_ns;
+static uint64_t g_customtex_decode_ns, g_customtex_mips_ns, g_customtex_total_ns;
+static uint32_t *g_customtex_keys;
+static size_t g_customtex_keys_n, g_customtex_keys_cap;
+static uint32_t g_customtex_summary_at; /* replaced count at the last summary */
+
+/* True when key was not counted yet this epoch (and record it). */
+static bool customtex_count_key(uint32_t key)
+{
+    for (size_t i = 0; i < g_customtex_keys_n; i++) {
+        if (g_customtex_keys[i] == key) return false;
+    }
+    if (g_customtex_keys_n == g_customtex_keys_cap) {
+        size_t ncap = g_customtex_keys_cap ? g_customtex_keys_cap * 2 : 64;
+        uint32_t *nbuf = realloc(g_customtex_keys, ncap * sizeof(*nbuf));
+        if (!nbuf) return false;
+        g_customtex_keys = nbuf;
+        g_customtex_keys_cap = ncap;
+    }
+    g_customtex_keys[g_customtex_keys_n++] = key;
+    return true;
+}
+
+/* Counts and per-phase times for the JNI overlay counter (see pbres.h):
+ * replaced textures, total/resolve/hash/decode/mips nanoseconds, probes.
+ * All out parameters are optional (NULL is accepted). */
+void hle_customtex_stats(uint32_t *replaced, uint64_t *total_ns, uint64_t *resolve_ns,
+                         uint64_t *hash_ns, uint64_t *decode_ns, uint64_t *mips_ns,
+                         uint32_t *probes)
+{
+    if (replaced) *replaced = g_customtex_replaced;
+    if (total_ns) *total_ns = g_customtex_total_ns;
+    if (resolve_ns) *resolve_ns = g_customtex_resolve_ns;
+    if (hash_ns) *hash_ns = g_customtex_hash_ns;
+    if (decode_ns) *decode_ns = g_customtex_decode_ns;
+    if (mips_ns) *mips_ns = g_customtex_mips_ns;
+    if (probes) *probes = g_customtex_probes;
+}
+
+void hle_customtex_stats_reset(void)
+{
+    g_customtex_replaced = 0;
+    g_customtex_keys_n = 0;
+    g_customtex_total_ns = 0;
+    g_customtex_resolve_ns = 0;
+    g_customtex_hash_ns = 0;
+    g_customtex_decode_ns = 0;
+    g_customtex_mips_ns = 0;
+    g_customtex_probes = 0;
+    g_customtex_summary_at = 0;
 }
 
 /* Resolve the replacement PNG for (id, fmt, w, h), where id is the
@@ -808,6 +877,8 @@ static bool tex_define(uint32_t id, uint32_t key, const uint32_t h5[5], const Hl
     char png_path[PATH_MAX];
     uint32_t png_res_id = 0, png_res_w = 0, png_res_h = 0, png_res_fmt = 0;
     bool png_found = false;
+    /* T0: time per phase for this texture (resolve/hash/decode/mips). */
+    uint64_t customtex_resolve_ns = 0, customtex_hash_ns = 0;
     if (!getenv("HAKUX_CUSTOM_TEXTURE_DIR")) {
         static bool missing_dir_logged;
         if (!missing_dir_logged) {
@@ -816,6 +887,7 @@ static bool tex_define(uint32_t id, uint32_t key, const uint32_t h5[5], const Hl
         }
     }
     if (png_size_ok) {
+        uint64_t t0 = customtex_now_ns();
         png_found = tex_custom_png_resolve(key, oxfmt, d.w, d.h, png_path, sizeof(png_path),
                                            &png_res_id, &png_res_w, &png_res_h, &png_res_fmt);
         if (!png_found && d.fmt != oxfmt &&
@@ -827,6 +899,10 @@ static bool tex_define(uint32_t id, uint32_t key, const uint32_t h5[5], const Hl
                     "custom PNG matched guest format key: id=%08x upload_fmt=%x guest_fmt=%x",
                     id, oxfmt, d.fmt);
         }
+        uint64_t dt = customtex_now_ns() - t0;
+        customtex_resolve_ns += dt;
+        g_customtex_resolve_ns += dt;
+        g_customtex_probes++;
     }
     if (png_found) {
         hle_log("hakuX-hle-front", "custom PNG found: %s", png_path);
@@ -898,17 +974,30 @@ static bool tex_define(uint32_t id, uint32_t key, const uint32_t h5[5], const Hl
      * content differs, the original is kept (and dumped, as usual). With
      * no hash recorded for the file, the old filename-only behaviour
      * applies, so community HD packs keep working. */
-    if (png_found &&
-        !tex_custom_png_content_ok(png_res_id, png_res_w, png_res_h, png_res_fmt,
-                                   oxfmt, upload_w, upload_h, dst, total)) {
-        hle_log("hakuX-hle-front",
-                "CUSTOMTEX reject=content-hash-mismatch id=%08x key=%08x_%ux%u_f%x upload_fmt=%x",
-                id, png_res_id, png_res_w, png_res_h, png_res_fmt, oxfmt);
-        png_found = false;
+    if (png_found) {
+        uint64_t t0 = customtex_now_ns();
+        bool hash_ok = tex_custom_png_content_ok(png_res_id, png_res_w, png_res_h, png_res_fmt,
+                                                 oxfmt, upload_w, upload_h, dst, total);
+        uint64_t dt = customtex_now_ns() - t0;
+        customtex_hash_ns += dt;
+        g_customtex_hash_ns += dt;
+        if (!hash_ok) {
+            hle_log("hakuX-hle-front",
+                    "CUSTOMTEX reject=content-hash-mismatch id=%08x key=%08x_%ux%u_f%x upload_fmt=%x",
+                    id, png_res_id, png_res_w, png_res_h, png_res_fmt, oxfmt);
+            png_found = false;
+        }
     }
-    if (png_found &&
-        tex_custom_png_dimensions(png_res_id, png_res_fmt, d.w, d.h, &png_w, &png_h) &&
-        png_w <= UINT32_MAX / 4 / png_h) {
+    bool png_dims_ok = false;
+    if (png_found) {
+        uint64_t t0 = customtex_now_ns();
+        png_dims_ok = tex_custom_png_dimensions(png_res_id, png_res_fmt, d.w, d.h, &png_w, &png_h) &&
+                      png_w <= UINT32_MAX / 4 / png_h;
+        uint64_t dt = customtex_now_ns() - t0;
+        customtex_resolve_ns += dt;
+        g_customtex_resolve_ns += dt;
+    }
+    if (png_dims_ok) {
         png_total = png_w * png_h * 4;
         /* The replacement carries the full mip chain, not just the base
          * level: the arena holds every level back to back, so the back
@@ -930,10 +1019,17 @@ static bool tex_define(uint32_t id, uint32_t key, const uint32_t h5[5], const Hl
             hle_log("hakuX-hle-front", "CUSTOMTEX reject=arena-allocation id=%08x bytes=%u",
                     id, (uint32_t)png_chain_total);
         }
-        if (png_off != HLE_ARENA_FULL &&
+        uint64_t t0 = customtex_now_ns();
+        bool png_decoded = png_off != HLE_ARENA_FULL &&
             tex_custom_png(png_res_id, png_res_fmt, d.w, d.h, png_w, png_h, depth, levels, faces,
-                           png_dst, png_total)) {
+                           png_dst, png_total);
+        uint64_t decode_ns = customtex_now_ns() - t0;
+        if (png_decoded) {
+            t0 = customtex_now_ns();
             tex_custom_png_mip_chain(png_dst, png_w, png_h, png_levels);
+            uint64_t mips_ns = customtex_now_ns() - t0;
+            g_customtex_decode_ns += decode_ns;
+            g_customtex_mips_ns += mips_ns;
             off = png_off;
             dst = png_dst;
             total = (uint32_t)png_chain_total;
@@ -946,6 +1042,27 @@ static bool tex_define(uint32_t id, uint32_t key, const uint32_t h5[5], const Hl
             hle_log("hakuX-hle-front",
                     "custom PNG texture %08x replaced %ux%u with %ux%u (%u mip levels) (original dump skipped)",
                     id, d.w, d.h, upload_w, upload_h, png_levels);
+            /* T0 accounting: one line per replaced texture, plus a summary
+             * every 32 — the per-phase numbers are what the device test
+             * measures the gain against. */
+            uint64_t total_ns = customtex_resolve_ns + customtex_hash_ns + decode_ns + mips_ns;
+            g_customtex_total_ns += total_ns;
+            if (customtex_count_key(key)) g_customtex_replaced++;
+            hle_log("hakuX-hle-front",
+                    "CUSTOMTEX timed id=%08x png=%ux%u resolve=%.1fms hash=%.1fms decode=%.1fms mips=%.1fms total=%.1fms (carregadas=%u)",
+                    id, png_w, png_h,
+                    customtex_resolve_ns / 1e6, customtex_hash_ns / 1e6,
+                    decode_ns / 1e6, mips_ns / 1e6, total_ns / 1e6,
+                    g_customtex_replaced);
+            if (g_customtex_replaced - g_customtex_summary_at >= 32) {
+                g_customtex_summary_at = g_customtex_replaced;
+                hle_log("hakuX-hle-front",
+                        "CUSTOMTEX summary: %u texturas personalizadas carregadas, %.1fms total (resolve %.1fms em %u probes, hash %.1fms, decode %.1fms, mips %.1fms)",
+                        g_customtex_replaced, g_customtex_total_ns / 1e6,
+                        g_customtex_resolve_ns / 1e6, g_customtex_probes,
+                        g_customtex_hash_ns / 1e6, g_customtex_decode_ns / 1e6,
+                        g_customtex_mips_ns / 1e6);
+            }
         }
     }
 

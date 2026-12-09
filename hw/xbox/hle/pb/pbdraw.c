@@ -2345,6 +2345,9 @@ static void tex_flush(void)
     memset(g_pd.tex, 0, TEX_SLOTS * sizeof(PbTex));
     g_pd.ntex = 0;
     g_pd.tex_flushes++;
+    /* Custom textures are re-decoded from zero after a flush, so the T0
+     * counters restart with them (the on-screen counter follows). */
+    hle_customtex_stats_reset();
 }
 
 static int cmp_u64(const void *a, const void *b)

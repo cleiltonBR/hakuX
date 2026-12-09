@@ -53,4 +53,12 @@ bool hle_res_ram_direct(void);
  * linear colour format read over a D24S8 buffer; false for other formats. */
 bool hle_res_zread_map(uint32_t xfmt, uint8_t map[4]);
 
+/* Custom-texture load statistics (T0): counts and per-phase nanoseconds,
+ * reset on tex_flush (Load State). The JNI layer reads them for the
+ * on-screen counter; see hle_customtex_stats() in pbres.c. */
+void hle_customtex_stats(uint32_t *replaced, uint64_t *total_ns, uint64_t *resolve_ns,
+                         uint64_t *hash_ns, uint64_t *decode_ns, uint64_t *mips_ns,
+                         uint32_t *probes);
+void hle_customtex_stats_reset(void);
+
 #endif
