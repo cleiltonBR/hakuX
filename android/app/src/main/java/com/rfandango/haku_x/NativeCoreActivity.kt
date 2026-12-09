@@ -198,7 +198,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
          * counter above keeps showing; the toast does not repeat. */
         if (count > 0 && count == customTexLastSeen && count != customTexToastedFor) {
           customTexToastedFor = count
-          Toast.makeText(this, getString(R.string.custom_tex_loaded, count), Toast.LENGTH_LONG).show()
+          Toast.makeText(this@NativeCoreActivity, getString(R.string.custom_tex_loaded, count), Toast.LENGTH_LONG).show()
         }
         if (count == 0) customTexToastedFor = 0
         customTexLastSeen = count
