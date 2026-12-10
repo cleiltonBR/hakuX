@@ -575,12 +575,30 @@ fun DownloadsScreen() {
                 if (item.total > 0L) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
                 else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 Text(if (item.total > 0L) "${formatBytes(item.done)} / ${formatBytes(item.total)} (${(fraction * 100).toInt()}%)" else "${formatBytes(item.done)} baixados", style = MaterialTheme.typography.labelSmall)
-                TextButton(onClick = { ArchiveXboxDownloads.cancel(item.identifier, item.fileName) }) { Text("Cancelar download") }
+                Row {
+                  TextButton(onClick = { ArchiveXboxDownloads.pause(item.identifier, item.fileName) }) { Text("Pausar") }
+                  TextButton(onClick = { ArchiveXboxDownloads.cancel(item.identifier, item.fileName) }) { Text("Cancelar download") }
+                }
               }
               ArchiveDownload.Status.EXTRACTING -> {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 Text("Extraindo arquivos compactados…")
-                TextButton(onClick = { ArchiveXboxDownloads.cancel(item.identifier, item.fileName) }) { Text("Cancelar extração") }
+                Row {
+                  TextButton(onClick = { ArchiveXboxDownloads.pause(item.identifier, item.fileName) }) { Text("Pausar") }
+                  TextButton(onClick = { ArchiveXboxDownloads.cancel(item.identifier, item.fileName) }) { Text("Cancelar extração") }
+                }
+              }
+              ArchiveDownload.Status.PAUSED -> {
+                val fraction = if (item.total > 0) (item.done.toFloat() / item.total).coerceIn(0f, 1f) else 0f
+                if (item.total > 0L) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(if (item.total > 0L) "Pausado · ${formatBytes(item.done)} / ${formatBytes(item.total)} (${(fraction * 100).toInt()}%)" else "Pausado", style = MaterialTheme.typography.labelSmall)
+                Row {
+                  if (item.downloadUrl != null) {
+                    TextButton(onClick = { ArchiveXboxDownloads.resume(context, item) }) { Text("Continuar download") }
+                  }
+                  TextButton(onClick = { ArchiveXboxDownloads.remove(item.identifier, item.fileName) }) { Text("Remover") }
+                }
               }
               ArchiveDownload.Status.COMPLETED -> {
                 Text("Concluído", color = MaterialTheme.colorScheme.primary)

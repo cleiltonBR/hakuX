@@ -47,10 +47,11 @@ import java.util.Locale
 
 /**
  * A linha fina estilo Xbox que aparece acima da navegação inferior enquanto
- * há um download da Loja em andamento. Mostra a capa, o nome do jogo, o
- * progresso ("Baixando… N%"), a velocidade e uma seta; o toque abre a tela
- * Downloads. Quando não há nada baixando ou extraindo, a linha não aparece
- * (não deixa espaço reservado). Só cobre downloads HTTP da Loja — torrents
+ * há um download da Loja que ainda não terminou. Mostra a capa, o nome do
+ * jogo, o progresso, a velocidade (quando baixando) e uma seta; o toque
+ * abre a tela Downloads. A linha só some quando o download é concluído,
+ * cancelado ou removido da lista — pausar, ficar na fila ou falhar NÃO a
+ * esconde (regra do Cleilton). Só cobre downloads HTTP da Loja — torrents
  * não passam pelo fluxo observado aqui.
  */
 @Composable
@@ -59,9 +60,14 @@ fun DownloadRow(
   modifier: Modifier = Modifier,
 ) {
   val downloads by ArchiveXboxDownloads.downloads.collectAsState()
-  // Só há um transfer por vez, então não há empate na prática.
+  // Só há um transfer por vez, então não há empate na prática. A linha só
+  // some em concluído, cancelado ou removido: pausado, na fila ou com falha
+  // continua visível, com o rótulo correspondente (regra do Cleilton).
   val active = downloads.firstOrNull { it.status == ArchiveDownload.Status.DOWNLOADING }
     ?: downloads.firstOrNull { it.status == ArchiveDownload.Status.EXTRACTING }
+    ?: downloads.firstOrNull { it.status == ArchiveDownload.Status.PAUSED }
+    ?: downloads.firstOrNull { it.status == ArchiveDownload.Status.QUEUED }
+    ?: downloads.firstOrNull { it.status == ArchiveDownload.Status.FAILED }
     ?: return
 
   val context = LocalContext.current
@@ -94,10 +100,13 @@ fun DownloadRow(
   }
 
   val fraction = if (active.total > 0L) (active.done.toFloat() / active.total).coerceIn(0f, 1f) else 0f
-  val statusText = when {
-    downloading && active.total > 0L -> "Baixando… ${(fraction * 100).toInt()}%"
-    downloading -> "Baixando…"
-    else -> "Extraindo…"
+  val statusText = when (active.status) {
+    ArchiveDownload.Status.DOWNLOADING -> if (active.total > 0L) "Baixando… ${(fraction * 100).toInt()}%" else "Baixando…"
+    ArchiveDownload.Status.EXTRACTING -> "Extraindo…"
+    ArchiveDownload.Status.PAUSED -> if (active.total > 0L) "Pausado · ${(fraction * 100).toInt()}%" else "Pausado"
+    ArchiveDownload.Status.QUEUED -> "Na fila"
+    ArchiveDownload.Status.FAILED -> "Falhou"
+    else -> "Baixando…" // Inalcançável: concluído/cancelado nunca é selecionado.
   }
 
   Column(
@@ -151,7 +160,7 @@ fun DownloadRow(
           }
         }
         Text(statusText, fontSize = 11.sp, color = HakuXGreen)
-        if (downloading && active.total > 0L) {
+        if (active.status != ArchiveDownload.Status.EXTRACTING && active.total > 0L) {
           LinearProgressIndicator(
             progress = { fraction },
             modifier = Modifier.fillMaxWidth().height(3.dp).padding(top = 4.dp),

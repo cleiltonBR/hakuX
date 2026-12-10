@@ -46,7 +46,7 @@ data class ArchiveDownload(
   val outputName: String? = null,
   val downloadUrl: String? = null,
 ) {
-  enum class Status { QUEUED, DOWNLOADING, EXTRACTING, COMPLETED, CANCELLED, FAILED }
+  enum class Status { QUEUED, DOWNLOADING, EXTRACTING, PAUSED, COMPLETED, CANCELLED, FAILED }
 }
 
 /**
@@ -64,6 +64,10 @@ object ArchiveXboxDownloads {
   private var queueWorker: Job? = null
   private var activeTransfer: Job? = null
   private var activeKey: String? = null
+  // Chaves cujo cancelamento do transfer foi pedido por pause(): o catch de
+  // CancellationException em downloadOne usa isto para distinguir pausa
+  // (item fica PAUSADO, pronto para retomar) de cancelamento (CANCELLED).
+  private val pausingKeys = mutableSetOf<String>()
   private var appContext: Context? = null
 
   /** Restore interrupted transfers after process recreation; partial files stay in the selected SAF folder. */
@@ -90,8 +94,15 @@ object ArchiveXboxDownloads {
             fileName = fileName,
             done = row.optLong("done", 0L),
             total = row.optLong("total", 0L),
-            status = if (priorStatus == ArchiveDownload.Status.COMPLETED) priorStatus else ArchiveDownload.Status.FAILED,
-            error = if (priorStatus == ArchiveDownload.Status.COMPLETED) null else "Download interrompido. Toque em Continuar download para retomar do ponto salvo.",
+            status = when (priorStatus) {
+              ArchiveDownload.Status.COMPLETED, ArchiveDownload.Status.PAUSED -> priorStatus
+              else -> ArchiveDownload.Status.FAILED
+            },
+            error = when (priorStatus) {
+              ArchiveDownload.Status.COMPLETED -> null
+              ArchiveDownload.Status.PAUSED -> "Download pausado. Toque em Continuar download para retomar."
+              else -> "Download interrompido. Toque em Continuar download para retomar do ponto salvo."
+            },
             outputName = row.optString("outputName").takeIf { it.isNotBlank() },
             downloadUrl = url,
           )
@@ -534,7 +545,17 @@ object ArchiveXboxDownloads {
     } catch (cancelled: CancellationException) {
       extractedFolder?.let { deleteTree(it) }
       val saved = partial?.length()?.coerceAtLeast(0L) ?: entry.done
-      update(entry.copy(done = saved, status = ArchiveDownload.Status.CANCELLED, error = if (saved > 0L) "Download interrompido. É possível continuar do ponto salvo." else "Download cancelado."))
+      // Pausa pede o cancelamento do transfer por baixo: o item continua na
+      // lista como PAUSADO (parcial preservado), pronto para retomar.
+      // Cancelar de verdade vira CANCELLED. A distinção é a regra do
+      // Cleilton: a linha de download só some em concluído, cancelado ou
+      // removido — pausar não a esconde.
+      val wasPaused = synchronized(this) { pausingKeys.remove(downloadKey(entry.identifier, entry.fileName)) }
+      if (wasPaused) {
+        update(entry.copy(done = saved, status = ArchiveDownload.Status.PAUSED, error = "Download pausado. Toque em Continuar download para retomar."))
+      } else {
+        update(entry.copy(done = saved, status = ArchiveDownload.Status.CANCELLED, error = if (saved > 0L) "Download interrompido. É possível continuar do ponto salvo." else "Download cancelado."))
+      }
     } catch (error: Exception) {
       extractedFolder?.let { deleteTree(it) }
       val saved = partial?.length()?.coerceAtLeast(0L) ?: entry.done
@@ -545,6 +566,7 @@ object ArchiveXboxDownloads {
       }
       update(entry.copy(done = saved, status = ArchiveDownload.Status.FAILED, error = reason))
     } finally {
+      synchronized(this) { pausingKeys.remove(downloadKey(entry.identifier, entry.fileName)) }
       stagingArchive.delete()
       stagingDirectory.deleteRecursively()
     }
@@ -586,6 +608,25 @@ object ArchiveXboxDownloads {
   private fun safeFolderName(value: String): String =
     value.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().trim('.').take(80).ifBlank { "Jogo Xbox" }
 
+  /**
+   * Pausa um download em andamento, extraindo ou na fila: o transfer para,
+   * mas o item continua na lista como PAUSADO, com o progresso e o parcial
+   * preservados, pronto para retomar com [resume]. Diferente de [cancel],
+   * a pausa NÃO esconde a linha de download (regra do Cleilton: a linha só
+   * some em concluído, cancelado ou removido).
+   */
+  @Synchronized
+  fun pause(identifier: String, fileName: String) {
+    val key = downloadKey(identifier, fileName)
+    val item = mutableDownloads.value.firstOrNull { downloadKey(it.identifier, it.fileName) == key } ?: return
+    if (activeKey == key && activeTransfer?.isActive == true) {
+      pausingKeys.add(key)
+      activeTransfer?.cancel()
+    } else if (item.status == ArchiveDownload.Status.QUEUED) {
+      update(item.copy(status = ArchiveDownload.Status.PAUSED, error = "Download pausado. Toque em Continuar download para retomar."))
+    }
+  }
+
   @Synchronized
   fun cancel(identifier: String, fileName: String) {
     val key = downloadKey(identifier, fileName)
@@ -593,6 +634,8 @@ object ArchiveXboxDownloads {
     if (activeKey == key) activeTransfer?.cancel()
     else if (item.status == ArchiveDownload.Status.QUEUED) {
       update(item.copy(status = ArchiveDownload.Status.CANCELLED, error = "Download cancelado antes de iniciar."))
+    } else if (item.status == ArchiveDownload.Status.PAUSED) {
+      update(item.copy(status = ArchiveDownload.Status.CANCELLED, error = "Download cancelado."))
     }
   }
 
@@ -602,10 +645,11 @@ object ArchiveXboxDownloads {
     val key = downloadKey(identifier, fileName)
     val item = mutableDownloads.value.firstOrNull { downloadKey(it.identifier, it.fileName) == key } ?: return
     require(item.status in setOf(
+      ArchiveDownload.Status.PAUSED,
       ArchiveDownload.Status.COMPLETED,
       ArchiveDownload.Status.CANCELLED,
       ArchiveDownload.Status.FAILED,
-    )) { "Só é possível remover downloads concluídos, cancelados ou com falha." }
+    )) { "Só é possível remover downloads pausados, concluídos, cancelados ou com falha." }
     mutableDownloads.value = mutableDownloads.value.filterNot {
       downloadKey(it.identifier, it.fileName) == key
     }
