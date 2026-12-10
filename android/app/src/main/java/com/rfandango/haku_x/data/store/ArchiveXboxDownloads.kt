@@ -387,7 +387,11 @@ object ArchiveXboxDownloads {
       var expectedTotal = option.bytes
       var activeOption = option
       var attempt = 0
-      var transferFinished = false
+      // O parcial já tem todos os bytes declarados (ex.: uma tentativa
+      // anterior gravou tudo mas não chegou a renomear): não há nada a
+      // baixar — vai direto para renomear/extrair. Sem isso, o Range
+      // bytes=N- devolve HTTP 416 e o download falha para sempre.
+      var transferFinished = option.bytes > 0L && offset >= option.bytes
       var lastTransferError: Exception? = null
       while (!transferFinished && attempt < 4) {
         val connection = openDownloadConnection(activeOption.downloadUrl, offset, activeOption.requestHeaders)
@@ -401,6 +405,16 @@ object ArchiveXboxDownloads {
             completedBytes = 0L
             expectedTotal = connection.contentLengthLong.takeIf { it > 0L } ?: option.bytes
           } else if (offset > 0L) {
+            if (status == HttpURLConnection.HTTP_REQUESTED_RANGE_NOT_SATISFIABLE) {
+              // O servidor não tem mais bytes para enviar: o parcial já
+              // contém tudo o que ele tem (o tamanho declarado estava
+              // errado). Considera a transferência concluída com o tamanho
+              // real, em vez de falhar para sempre a cada nova tentativa.
+              completedBytes = offset
+              expectedTotal = offset
+              transferFinished = true
+              continue
+            }
             check(status == HttpURLConnection.HTTP_PARTIAL) {
               "Não foi possível retomar o download (HTTP $status). O progresso parcial foi preservado."
             }
@@ -507,8 +521,12 @@ object ArchiveXboxDownloads {
         downloaded.delete()
         update(entry.copy(done = completedBytes, total = completedBytes, status = ArchiveDownload.Status.COMPLETED, outputName = folderName))
         mutableLibraryRefresh.tryEmit(Unit)
-        // Extracted archives no longer need a queue entry; the game is now in the library.
-        remove(entry.identifier, entry.fileName)
+        // A entrada concluída permanece na lista (como os arquivos não
+        // compactados): é ela que mostra "Concluído" na tela Downloads.
+        // Removê-la aqui fazia o download sumir sem deixar rastro — a
+        // linha sumia, a lista perdia o item e só restava tocar em
+        // "Baixar" de novo (baixando o jogo inteiro outra vez). Quem
+        // quiser tirar da lista usa "Remover da lista" na tela Downloads.
       } else {
         update(entry.copy(done = completedBytes, total = completedBytes, status = ArchiveDownload.Status.COMPLETED, outputName = finalName))
         mutableLibraryRefresh.tryEmit(Unit)
