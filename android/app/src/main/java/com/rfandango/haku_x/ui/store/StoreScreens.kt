@@ -15,8 +15,6 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -25,6 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.CardDefaults
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,6 +44,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -69,7 +70,8 @@ import androidx.compose.ui.layout.ContentScale
 import android.graphics.Bitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -94,7 +96,6 @@ fun StoreScreen() {
   val context = LocalContext.current
   val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
   val scope = rememberCoroutineScope()
-  val uriHandler = LocalUriHandler.current
   var query by remember { mutableStateOf("") }
   var selectedStoreTab by remember { mutableStateOf("catalog") }
   var customUrl by remember { mutableStateOf("") }
@@ -187,73 +188,75 @@ fun StoreScreen() {
     if (selectedStoreTab == "catalog") {
       Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         // The same glowing green X sphere as the home header.
-        XboxSphere(size = 58.dp)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-          Text("Loja", style = MaterialTheme.typography.headlineMedium, color = Color.White, maxLines = 1, softWrap = false)
-          Text("XBOX CLÁSSICO", style = MaterialTheme.typography.titleMedium, color = HakuXGreen, maxLines = 1, softWrap = false)
-          Text("Catálogo online · ${results.size} jogos carregados", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1, softWrap = false)
+        XboxSphere(size = 40.dp)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+          Text("Loja", style = MaterialTheme.typography.titleLarge, color = Color.White, maxLines = 1, softWrap = false)
+          Text("Xbox Clássico · ${results.size} jogos carregados", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1, softWrap = false)
         }
       }
       Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         androidx.compose.material3.OutlinedButton(
           onClick = { selectedStoreTab = "minerva" },
-          shape = RoundedCornerShape(18.dp),
+          modifier = Modifier.weight(1f).height(40.dp),
+          shape = RoundedCornerShape(20.dp),
           border = BorderStroke(1.dp, HakuXGreen),
-          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
         ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("M", color = HakuXGreen, style = MaterialTheme.typography.titleLarge)
-            Text("MiNERVA", color = Color.White, style = MaterialTheme.typography.labelSmall)
-            Text("Xbox", color = Color.White, style = MaterialTheme.typography.labelSmall)
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text("M", color = HakuXGreen, style = MaterialTheme.typography.titleMedium)
+            Text("MiNERVA", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
           }
         }
         androidx.compose.material3.OutlinedButton(
           onClick = { selectedStoreTab = "torrents" },
-          shape = RoundedCornerShape(18.dp),
+          modifier = Modifier.weight(1f).height(40.dp),
+          shape = RoundedCornerShape(20.dp),
           border = BorderStroke(1.dp, HakuXGreen),
-          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 9.dp, vertical = 8.dp),
+          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
         ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("⇩", color = HakuXGreen, style = MaterialTheme.typography.titleLarge)
-            Text("Torrents", color = Color.White, style = MaterialTheme.typography.labelSmall)
-            Text("P2P", color = Color.White, style = MaterialTheme.typography.labelSmall)
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text("⇩", color = HakuXGreen, style = MaterialTheme.typography.titleMedium)
+            Text("Torrents P2P", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
           }
         }
         androidx.compose.material3.OutlinedButton(
           onClick = { selectedStoreTab = "link" },
-          shape = RoundedCornerShape(18.dp),
+          modifier = Modifier.weight(1f).height(40.dp),
+          shape = RoundedCornerShape(20.dp),
           border = BorderStroke(1.dp, HakuXGreen),
-          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
         ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("↗", color = HakuXGreen, style = MaterialTheme.typography.titleLarge)
-            Text("Importar", color = Color.White, style = MaterialTheme.typography.labelSmall)
-            Text("por link", color = Color.White, style = MaterialTheme.typography.labelSmall)
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text("↗", color = HakuXGreen, style = MaterialTheme.typography.titleMedium)
+            Text("Importar por link", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
           }
         }
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
-          value = query, onValueChange = { query = it },
-          modifier = Modifier.weight(1f).height(58.dp),
-          singleLine = true, shape = RoundedCornerShape(30.dp),
-          textStyle = MaterialTheme.typography.bodyMedium,
-          label = { Text("⌕  Pesquisar jogos", style = MaterialTheme.typography.labelMedium) },
-          placeholder = { Text("Nome do jogo...", style = MaterialTheme.typography.bodySmall) },
-        )
-        Button(
-          modifier = Modifier.height(54.dp),
-          shape = RoundedCornerShape(28.dp),
-          colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
-          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 15.dp),
-          onClick = { loadCatalog(reset = true, term = query.trim()) },
-          enabled = !loading && (query.isBlank() || query.trim().length >= 2),
-        ) { Text("⌕ Buscar", style = MaterialTheme.typography.labelLarge) }
-      }
+      OutlinedTextField(
+        value = query, onValueChange = { query = it },
+        modifier = Modifier.fillMaxWidth().height(54.dp),
+        singleLine = true, shape = RoundedCornerShape(30.dp),
+        textStyle = MaterialTheme.typography.bodyMedium,
+        label = { Text("⌕  Pesquisar jogos", style = MaterialTheme.typography.labelMedium) },
+        placeholder = { Text("Nome do jogo...", style = MaterialTheme.typography.bodySmall) },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = {
+          if (!loading && (query.isBlank() || query.trim().length >= 2)) loadCatalog(reset = true, term = query.trim())
+        }),
+        trailingIcon = {
+          if (query.isNotEmpty()) {
+            IconButton(onClick = {
+              query = ""
+              if (loadedQuery.isNotEmpty()) loadCatalog(reset = true, term = "")
+            }) { Text("✕", color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium) }
+          }
+        },
+      )
+      val hasActiveFilter = selectedGenre != "Todos" || favoritesOnly || alphabetical || query.isNotBlank() || loadedQuery.isNotEmpty()
       Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
         genres.forEach { genre ->
           val glyph = when (genre) { "Todos" -> "▦"; "FPS" -> "🎮"; "Luta" -> "★"; "Corrida" -> "🚘"; "Ação" -> "♟"; "Esportes" -> "⚽"; "RPG" -> "⚔"; "Plataforma" -> "◈"; else -> "•" }
@@ -268,35 +271,41 @@ fun StoreScreen() {
             border = FilterChipDefaults.filterChipBorder(enabled = true, selected = selectedGenre == genre, borderColor = colors.outlineVariant, selectedBorderColor = HakuXGreen),
           )
         }
-      }
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
         FilterChip(
-          modifier = Modifier.weight(1f).height(42.dp), selected = favoritesOnly,
+          modifier = Modifier.height(38.dp), selected = favoritesOnly,
           onClick = { favoritesOnly = !favoritesOnly },
-          label = { Text("♥  Favoritos", style = MaterialTheme.typography.labelMedium) },
-          colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF18321D), selectedLabelColor = Color(0xFFFF5252), containerColor = colors.surfaceContainerLow, labelColor = Color.White),
+          label = { Text("♥  Favoritos", style = MaterialTheme.typography.labelSmall) },
+          colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF18321D), selectedLabelColor = Color(0xFFFF5252), containerColor = colors.surfaceContainerLow, labelColor = colors.onSurface),
           border = FilterChipDefaults.filterChipBorder(enabled = true, selected = favoritesOnly, borderColor = colors.outlineVariant, selectedBorderColor = HakuXGreen),
         )
         FilterChip(
-          modifier = Modifier.weight(1f).height(42.dp), selected = alphabetical,
+          modifier = Modifier.height(38.dp), selected = alphabetical,
           onClick = { alphabetical = !alphabetical },
-          label = { Text("☷  ${if (alphabetical) "A–Z" else "Ordem"}", style = MaterialTheme.typography.labelMedium) },
-          colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(containerColor = colors.surfaceContainerLow, labelColor = Color.White),
+          label = { Text("☷  ${if (alphabetical) "A–Z" else "Ordem"}", style = MaterialTheme.typography.labelSmall) },
+          colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+            selectedContainerColor = HakuXGreen, selectedLabelColor = Color(0xFF061006),
+            containerColor = colors.surfaceContainerLow, labelColor = colors.onSurface,
+          ),
           border = FilterChipDefaults.filterChipBorder(enabled = true, selected = alphabetical, borderColor = colors.outlineVariant, selectedBorderColor = HakuXGreen),
         )
-        TextButton(onClick = { selectedGenre = "Todos"; favoritesOnly = false; alphabetical = false; query = ""; if (loadedQuery.isNotEmpty()) loadCatalog(true, "") }, modifier = Modifier.weight(0.8f)) {
-          Text("♟ Limpar", color = HakuXGreen, style = MaterialTheme.typography.labelMedium)
+        if (hasActiveFilter) {
+          FilterChip(
+            modifier = Modifier.height(38.dp), selected = false,
+            onClick = { selectedGenre = "Todos"; favoritesOnly = false; alphabetical = false; query = ""; if (loadedQuery.isNotEmpty()) loadCatalog(true, "") },
+            label = { Text("✕  Limpar", style = MaterialTheme.typography.labelSmall) },
+            colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(containerColor = colors.surfaceContainerLow, labelColor = HakuXGreen),
+            border = FilterChipDefaults.filterChipBorder(enabled = true, selected = false, borderColor = colors.outlineVariant, selectedBorderColor = colors.outlineVariant),
+          )
         }
       }
-      Row(
-        modifier = Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(24.dp))
-          .border(1.dp, colors.outlineVariant, RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly,
-      ) {
-        Text("▰  ${message.substringBefore("·").trim()}", color = colors.onSurface, style = MaterialTheme.typography.labelMedium, maxLines = 1, modifier = Modifier.weight(1f))
-        Box(Modifier.width(1.dp).height(22.dp).background(colors.outlineVariant))
-        Text("♜  ${results.size} carregados", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.85f), maxLines = 1)
-      }
+      Text(
+        message,
+        color = colors.onSurfaceVariant,
+        style = MaterialTheme.typography.labelSmall,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth(),
+      )
     if (loading && results.isEmpty()) {
       Column(modifier = Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         CircularProgressIndicator()
@@ -306,21 +315,27 @@ fun StoreScreen() {
       LazyVerticalGrid(state = gridState, columns = GridCells.Fixed(2), modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 14.dp)) {
         items(visibleGames, key = { game -> game.archiveFileName?.let { "${game.identifier}:$it" } ?: "${game.identifier}:${game.title}" }) { game ->
           Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().clickable { detailsGame = game },
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
             border = BorderStroke(1.dp, colors.outlineVariant),
           ) {
-            Row(modifier = Modifier.padding(7.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.Top) {
-              ArchiveGameCover(game = game, onClick = { detailsGame = game }, modifier = Modifier.weight(0.82f).height(148.dp))
-              Column(modifier = Modifier.weight(1.18f).height(148.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  Text(game.title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, maxLines = 2, minLines = 2)
-                  Text(game.genre + (game.year?.let { " · $it" } ?: ""), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, maxLines = 1)
-                  Text("● ${game.region}", style = MaterialTheme.typography.labelSmall, color = HakuXGreen, maxLines = 2)
+            Column {
+              ArchiveGameCover(game = game, onClick = { detailsGame = game }, modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+              Column(modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(game.title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(game.genre + (game.year?.let { " · $it" } ?: ""), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (game.region != "Região não identificada") {
+                  Text(
+                    game.region,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.background(colors.surfaceContainerHigh, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                  )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                  TextButton(modifier = Modifier.weight(0.85f), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 1.dp, vertical = 0.dp), onClick = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                  TextButton(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 1.dp, vertical = 0.dp), onClick = {
                     val favoriteKey = game.archiveFileName?.let { "${game.identifier}:$it" } ?: game.identifier
                     toggleFavorite(favoriteKey)
                   }) {
@@ -328,33 +343,27 @@ fun StoreScreen() {
                     Text(if (favoriteKey in favorites) "♥" else "♡", color = if (favoriteKey in favorites) Color(0xFFFF5252) else colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
                   }
                   Button(
-                    modifier = Modifier.weight(1.5f).height(34.dp),
+                    modifier = Modifier.weight(1f).height(36.dp),
                     shape = RoundedCornerShape(20.dp),
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 3.dp),
-                    onClick = { uriHandler.openUri(game.detailsUrl) },
-                  ) { Text("ⓘ Detalhes", style = MaterialTheme.typography.labelMedium) }
+                    enabled = checkingId == null && !loading,
+                    onClick = {
+                      scope.launch {
+                        checkingId = game.identifier
+                        try {
+                          val available = withContext(Dispatchers.IO) { ArchiveXboxDownloads.options(game.identifier, game.archiveFileName) }
+                          if (available.isEmpty()) message = "Nenhum arquivo de jogo com licença aberta reconhecida foi encontrado para ${game.title}."
+                          else { selectedGame = game; options = available; selectedOption = available.first() }
+                        } catch (error: Exception) {
+                          message = error.message ?: "Não foi possível verificar os arquivos deste item."
+                        } finally { checkingId = null }
+                      }
+                    },
+                  ) { Text(if (checkingId == game.identifier) "Verificando…" else "↓  Baixar", style = MaterialTheme.typography.labelMedium) }
                 }
               }
             }
-            Button(
-              modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp).height(36.dp),
-              shape = RoundedCornerShape(20.dp),
-              colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
-              enabled = checkingId == null && !loading,
-              onClick = {
-                scope.launch {
-                  checkingId = game.identifier
-                  try {
-                    val available = withContext(Dispatchers.IO) { ArchiveXboxDownloads.options(game.identifier, game.archiveFileName) }
-                    if (available.isEmpty()) message = "Nenhum arquivo de jogo com licença aberta reconhecida foi encontrado para ${game.title}."
-                    else { selectedGame = game; options = available; selectedOption = available.first() }
-                  } catch (error: Exception) {
-                    message = error.message ?: "Não foi possível verificar os arquivos deste item."
-                  } finally { checkingId = null }
-                }
-              },
-            ) { Text(if (checkingId == game.identifier) "Verificando…" else "↓  Baixar jogo", style = MaterialTheme.typography.labelMedium) }
           }
         }
         if (visibleGames.isEmpty() && !loading) {
@@ -502,7 +511,7 @@ private fun ArchiveGameCover(game: ArchiveXboxItem, onClick: () -> Unit, modifie
     model = cover,
     contentDescription = "Capa de ${game.title}",
     modifier = modifier.fillMaxWidth().clickable(onClick = onClick),
-    contentScale = ContentScale.Fit,
+    contentScale = ContentScale.Crop,
   )
 }
 
