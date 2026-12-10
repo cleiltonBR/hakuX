@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.CardDefaults
@@ -25,6 +26,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,7 +43,9 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
@@ -64,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import android.graphics.Bitmap
@@ -222,14 +227,14 @@ fun StoreScreen() {
         }
         androidx.compose.material3.OutlinedButton(
           onClick = { selectedStoreTab = "link" },
-          modifier = Modifier.weight(1f).height(40.dp),
+          modifier = Modifier.weight(1.15f).height(40.dp),
           shape = RoundedCornerShape(20.dp),
           border = BorderStroke(1.dp, HakuXGreen),
-          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
         ) {
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("↗", color = HakuXGreen, style = MaterialTheme.typography.titleMedium)
-            Text("Importar por link", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            Text("Importar link", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
           }
         }
       }
@@ -309,7 +314,7 @@ fun StoreScreen() {
         Text("Buscando jogos do Xbox Clássico…", modifier = Modifier.padding(top = 12.dp))
       }
     } else {
-      LazyVerticalGrid(state = gridState, columns = GridCells.Fixed(2), modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 14.dp)) {
+      LazyVerticalGrid(state = gridState, columns = GridCells.Fixed(if (landscape) 5 else 3), modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 14.dp)) {
         items(visibleGames, key = { game -> game.archiveFileName?.let { "${game.identifier}:$it" } ?: "${game.identifier}:${game.title}" }) { game ->
           Card(
             modifier = Modifier.fillMaxWidth().clickable { detailsGame = game },
@@ -318,29 +323,39 @@ fun StoreScreen() {
             border = BorderStroke(1.dp, colors.outlineVariant),
           ) {
             Column {
-              ArchiveGameCover(game = game, onClick = { detailsGame = game }, modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f))
-              Column(modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(game.title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(game.genre + (game.year?.let { " · $it" } ?: ""), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (game.region != "Região não identificada") {
-                  Text(
-                    game.region,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier.background(colors.surfaceContainerHigh, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+              Box(modifier = Modifier.fillMaxWidth()) {
+                ArchiveGameCover(game = game, onClick = { detailsGame = game }, modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f))
+                // Selo de favorito flutuante no canto da capa. O clique é consumido aqui e não abre a ficha do jogo.
+                val favoriteKey = game.archiveFileName?.let { "${game.identifier}:$it" } ?: game.identifier
+                val isFavorite = favoriteKey in favorites
+                Box(
+                  modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(34.dp)
+                    .shadow(elevation = if (isFavorite) 8.dp else 2.dp, shape = CircleShape, ambientColor = if (isFavorite) HakuXGreen else Color.Black, spotColor = if (isFavorite) HakuXGreen else Color.Black)
+                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                    .border(BorderStroke(1.dp, if (isFavorite) HakuXGreen else Color.White.copy(alpha = 0.35f)), CircleShape)
+                    .clickable { toggleFavorite(favoriteKey) },
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.Favorite,
+                    contentDescription = if (isFavorite) "Remover dos favoritos" else "Adicionar aos favoritos",
+                    tint = if (isFavorite) HakuXGreen else Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(18.dp),
                   )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                  TextButton(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 1.dp, vertical = 0.dp), onClick = {
-                    val favoriteKey = game.archiveFileName?.let { "${game.identifier}:$it" } ?: game.identifier
-                    toggleFavorite(favoriteKey)
-                  }) {
-                    val favoriteKey = game.archiveFileName?.let { "${game.identifier}:$it" } ?: game.identifier
-                    Text(if (favoriteKey in favorites) "♥" else "♡", color = if (favoriteKey in favorites) Color(0xFFFF5252) else colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
-                  }
-                  Button(
-                    modifier = Modifier.weight(1f).height(36.dp),
+              }
+              Column(modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(game.title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                  game.genre + (game.year?.let { " · $it" } ?: "") + (if (game.region != "Região não identificada") " · ${game.region}" else ""),
+                  style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Button(
+                  modifier = Modifier.fillMaxWidth().height(36.dp)
+                    .shadow(elevation = 6.dp, shape = RoundedCornerShape(20.dp), ambientColor = HakuXGreen, spotColor = HakuXGreen),
                     shape = RoundedCornerShape(20.dp),
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 3.dp),
@@ -357,8 +372,7 @@ fun StoreScreen() {
                         } finally { checkingId = null }
                       }
                     },
-                  ) { Text(if (checkingId == game.identifier) "Verificando…" else "↓  Baixar", style = MaterialTheme.typography.labelMedium) }
-                }
+                ) { Text(if (checkingId == game.identifier) "Verificando…" else "↓  Baixar", style = MaterialTheme.typography.labelMedium) }
               }
             }
           }
@@ -508,7 +522,7 @@ private fun ArchiveGameCover(game: ArchiveXboxItem, onClick: () -> Unit, modifie
     model = cover,
     contentDescription = "Capa de ${game.title}",
     modifier = modifier.fillMaxWidth().clickable(onClick = onClick),
-    contentScale = ContentScale.Crop,
+    contentScale = ContentScale.Fit,
   )
 }
 
