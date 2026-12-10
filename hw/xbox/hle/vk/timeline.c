@@ -168,6 +168,7 @@ static void land_one(const LandEnt *e)
             for (uint32_t y = 0; y < e->rows; y++) {
                 memcpy(dst + (size_t)y * e->pitch, src + (size_t)y * e->pitch, e->row);
             }
+            hle_mem_mark_landed(e->pa, e->len);
         } else if (dst) {
             const HleXgRect r = { 0, 0, e->w, e->h };
             hle_xg_swizzle_rect(src, e->w * e->bpp, &r, dst, e->w, e->h, 0, 0, e->bpp);
