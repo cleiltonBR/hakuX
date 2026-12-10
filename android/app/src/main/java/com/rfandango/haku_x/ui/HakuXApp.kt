@@ -23,8 +23,8 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
@@ -201,7 +201,7 @@ fun HakuXApp(
           items = listOf(
             BottomNavItem("Início", Icons.Filled.Home, mainTab == "inicio" && currentRoute == Routes.LIBRARY) { goLibrary(LibraryFilter.ALL, "inicio") },
             BottomNavItem("Meus Jogos", Icons.Filled.SportsEsports, mainTab == "meus_jogos" && currentRoute == Routes.LIBRARY) { goLibrary(LibraryFilter.ALL, "meus_jogos") },
-            BottomNavItem("Loja", Icons.Filled.Search, currentRoute == Routes.STORE) { go(Routes.STORE, "loja") },
+            BottomNavItem("Loja", Icons.Filled.ShoppingBag, currentRoute == Routes.STORE) { go(Routes.STORE, "loja") },
             BottomNavItem("Ajustes", Icons.Filled.Settings, currentRoute == Routes.SETTINGS) { go(Routes.SETTINGS, "ajustes") },
           ),
         )
@@ -458,7 +458,7 @@ private fun BluishSidebar(
       SidebarItem("Explorador", Icons.Filled.Folder, selectedTab == "explorador" && currentRoute == Routes.FILE_MANAGER) { onRoute(Routes.FILE_MANAGER, "explorador") },
       SidebarItem("Favoritos", Icons.Filled.Star, selectedTab == "favoritos" && currentRoute == Routes.LIBRARY) { onLibrary(LibraryFilter.FAVORITES, "favoritos") },
       SidebarItem("Histórico", Icons.Filled.History, selectedTab == "historico" && currentRoute == Routes.LIBRARY) { onLibrary(LibraryFilter.HISTORY, "historico") },
-      SidebarItem("Loja", Icons.Filled.Search, currentRoute == Routes.STORE) { onRoute(Routes.STORE, "loja") },
+      SidebarItem("Loja", Icons.Filled.ShoppingBag, currentRoute == Routes.STORE) { onRoute(Routes.STORE, "loja") },
       SidebarItem("Downloads", Icons.Filled.Refresh, currentRoute == Routes.DOWNLOADS) { onRoute(Routes.DOWNLOADS, "downloads") },
       SidebarItem("Configurações", Icons.Filled.Settings, currentRoute == Routes.SETTINGS) { onRoute(Routes.SETTINGS, "configuracoes") },
       SidebarItem("Sobre", Icons.Filled.Info, false, onAbout),
