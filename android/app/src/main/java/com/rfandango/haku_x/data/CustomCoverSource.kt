@@ -29,19 +29,98 @@ object CustomCoverSource {
    * The match ignores everything that varies between the disc's own title and the name a
    * cover collection files it under (see [matchKey]), so a game downloaded later matches
    * without a per-game alias.
+   *
+   * Store titles come from file names, so they are often short, mistyped or truncated
+   * ("Silent Hill 2", "Europian", "Fellowship of the Rin"); matching runs in tiers,
+   * most specific first, so those still find the right 3D cover without ever matching
+   * the wrong game:
+   * 0. exact [matchKey] equality;
+   * 1. the manifest key starts with the wanted key (short store title, full subtitle
+   *    in the manifest: "Silent Hill 2" -> "Silent Hill 2 - Restless Dreams"),
+   *    shortest wins;
+   * 2. one or two letters off (typos and truncated file names: "Europian",
+   *    "Gunvalkrye", "Tomarrow"), but only when the digit sequences agree, so a
+   *    different year or number is never a "typo" ("King of Fighters 2003" is not 2002);
+   * 3. the wanted key starts with the manifest key (extra edition words on the store
+   *    title: "Most Wanted Black Editio" -> "Most Wanted"), longest wins;
+   * 4. every wanted token appears in order in the manifest key, and exactly one
+   *    manifest key qualifies ("Hunter Redeemer" -> "Hunter - The Reckoning Redeemer").
    */
   fun resolveUrl(context: Context, gameTitle: String): String? {
     val wanted = matchKey(gameTitle)
     if (wanted.isBlank()) return null
     val manifest = loadManifest(context) ?: return null
     val covers = manifest.optJSONObject("covers") ?: return null
+    // Distinct match keys (two discs of one compilation share a key); first URL wins.
+    val entries = ArrayList<Triple<String, List<String>, String>>()
+    val seenKeys = HashSet<String>()
     val keys = covers.keys()
     while (keys.hasNext()) {
       val title = keys.next()
       val value = covers.optString(title).takeIf { it.startsWith("https://raw.githubusercontent.com/") } ?: continue
-      if (matchKey(title) == wanted) return value
+      val key = matchKey(title)
+      if (!seenKeys.add(key)) continue
+      entries += Triple(key, matchTokens(title), value)
+    }
+    entries.firstOrNull { it.first == wanted }?.let { return it.third }
+    if (wanted.length >= 6) {
+      entries.filter { it.first.startsWith(wanted) }.minByOrNull { it.first.length }?.let { return it.third }
+      var bestKey: String? = null
+      var bestDistance = Int.MAX_VALUE
+      for (entry in entries) {
+        if (entry.first.length < 6 || digitsOf(entry.first) != digitsOf(wanted)) continue
+        val distance = levenshtein(wanted, entry.first)
+        if (distance < bestDistance || (distance == bestDistance && bestKey != null && entry.first.length < bestKey.length)) {
+          bestKey = entry.first
+          bestDistance = distance
+        }
+      }
+      if (bestKey != null && bestDistance <= 2) return entries.first { it.first == bestKey }.third
+      entries.filter { wanted.startsWith(it.first) && it.first.length >= 6 }.maxByOrNull { it.first.length }?.let { return it.third }
+    }
+    val wantedTokens = matchTokens(gameTitle)
+    if (wantedTokens.size >= 2) {
+      val tokenMatches = entries.filter { isTokenSubsequence(wantedTokens, it.second) }
+      if (tokenMatches.size == 1) return tokenMatches[0].third
     }
     return null
+  }
+
+  /** Edit distance, capped: anything over 2 is reported as 3 (a miss). */
+  private fun levenshtein(a: String, b: String): Int {
+    if (a == b) return 0
+    if (kotlin.math.abs(a.length - b.length) > 2) return 3
+    var prev = IntArray(b.length + 1) { it }
+    var cur = IntArray(b.length + 1)
+    for (i in 1..a.length) {
+      cur[0] = i
+      for (j in 1..b.length) {
+        cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+      }
+      val tmp = prev
+      prev = cur
+      cur = tmp
+    }
+    return prev[b.length]
+  }
+
+  private fun digitsOf(value: String): String = value.filter { it.isDigit() }
+
+  private fun isTokenSubsequence(wanted: List<String>, candidate: List<String>): Boolean {
+    var index = 0
+    for (token in wanted) {
+      var found = false
+      while (index < candidate.size) {
+        if (candidate[index] == token) {
+          found = true
+          index++
+          break
+        }
+        index++
+      }
+      if (!found) return false
+    }
+    return true
   }
 
   /** Returns a cached local bitmap or downloads only this game's matching cover. */
@@ -267,19 +346,26 @@ object CustomCoverSource {
    * later matches without a per-game alias:
    * - punctuation and spacing: "BeatDown" vs "Beat Down", "&" vs "and";
    * - a leading franchise prefix the collection may or may not print
-   *   ("Tom Clancy's ...", "Sid Meier's ...");
+   *   ("Tom Clancy's ...", "Sid Meier's ..."), with or without the possessive
+   *   ("Sid Meiers Pirates!" from a file name has no apostrophe);
    * - a stray definite article ("The Elder Scrolls III: Morrowind" vs
    *   "Elder Scrolls III, The - Morrowind");
    * - trailing region tags ("(USA)", "(PAL)") and edition tags ("(CE)",
-   *   "(GOTY)", "(Disc 1)").
+   *   "(GOTY)", "(Disc 1)");
+   * - Roman numerals, which file names and collections spell differently
+   *   ("Soul Calibur 2" vs "Soul Calibur II", "Samurai Shodown V").
    */
-  fun matchKey(value: String): String {
+  fun matchKey(value: String): String = matchTokens(value).joinToString("")
+
+  /** Token form of [matchKey]; [resolveUrl] also matches on token subsequences. */
+  fun matchTokens(value: String): List<String> {
     val normalized = normalize(value)
     val regionless = normalized.removeRegion()
     val deprefixed = regionless.removeKnownPrefix()
-    val noArticle = deprefixed.split('_').filter { it != "the" }.joinToString("_")
-    return noArticle.replace("_", "")
+    return deprefixed.split('_').filter { it != "the" }.map { ROMAN_NUMERALS[it] ?: it }
   }
+
+  private val ROMAN_NUMERALS = mapOf("ii" to "2", "iii" to "3", "iv" to "4", "v" to "5")
 
   private fun String.removeRegion(): String = replace(
     Regex("_(usa|us|europe|european|eu|world|japan|japanese|jpn|korea|kor|france|germany|italy|spain|australia|uk|ntsc_u|ntsc_j|ntsc|pal|region_free|region_unknown|ce|collectors_edition|collector_s_edition|goty|game_of_the_year|platinum_hits|classics|limited_edition|special_edition|complete_edition|definitive_edition|disc_[0-9]+|disk_[0-9]+|cd_[0-9]+)(_[a-z0-9]+)*$"),
@@ -288,14 +374,27 @@ object CustomCoverSource {
 
   /** Franchise prefixes a cover collection may or may not print. */
   private fun String.removeKnownPrefix(): String =
-    replace(Regex("^(tom_clancy_s|sid_meier_s|disney_s)_"), "")
+    replace(Regex("^(tom_clancy_s|tom_clancys|sid_meier_s|sid_meiers|disney_s|disneys)_"), "")
 
-  private fun normalize(value: String): String = value.substringBeforeLast('.', value)
-    .lowercase(Locale.ROOT)
-    .replace("&", " and ")
-    .replace(Regex("[^a-z0-9]+"), "_")
-    .trim('_')
-    .take(140)
+  private fun normalize(value: String): String {
+    // Strip a file extension, but only when the suffix really looks like one.
+    // Cutting at the last '.' unconditionally truncated titles that contain
+    // periods ("Dr. Muto" -> "dr", "MX vs. ATV Unleashed" -> "mx vs").
+    val dot = value.lastIndexOf('.')
+    val withoutExt = if (dot > 0 && dot < value.length - 1 &&
+      value.substring(dot + 1).matches(Regex("[A-Za-z0-9]{1,5}"))
+    ) {
+      value.substring(0, dot)
+    } else {
+      value
+    }
+    return withoutExt
+      .lowercase(Locale.ROOT)
+      .replace("&", " and ")
+      .replace(Regex("[^a-z0-9]+"), "_")
+      .trim('_')
+      .take(140)
+  }
 
   private fun extension(path: String, mime: String): String {
     val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
