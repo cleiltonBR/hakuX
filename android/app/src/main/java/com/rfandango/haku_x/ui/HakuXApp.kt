@@ -82,6 +82,7 @@ import com.rfandango.haku_x.ui.files.FileManagerScreen
 import com.rfandango.haku_x.ui.insignia.InsigniaWizard
 import com.rfandango.haku_x.ui.library.LibraryFilter
 import com.rfandango.haku_x.ui.library.LibraryScreen
+import com.rfandango.haku_x.ui.store.DownloadRow
 import com.rfandango.haku_x.ui.store.DownloadsScreen
 import com.rfandango.haku_x.ui.store.StoreScreen
 import com.rfandango.haku_x.ui.mods.ModsScreen
@@ -190,7 +191,13 @@ fun HakuXApp(
   Scaffold(
     bottomBar = {
       if (showMainTabs && !landscape) {
-        BluishBottomBar(
+        Column(Modifier.fillMaxWidth()) {
+          // A linha de download, quando há um em andamento, fica logo acima
+          // da navegação inferior; na própria tela Downloads ela é redundante.
+          if (currentRoute != Routes.DOWNLOADS) {
+            DownloadRow(onOpenDownloads = { go(Routes.DOWNLOADS, "downloads") })
+          }
+          BluishBottomBar(
           items = listOf(
             BottomNavItem("Início", Icons.Filled.Home, mainTab == "inicio" && currentRoute == Routes.LIBRARY) { goLibrary(LibraryFilter.ALL, "inicio") },
             BottomNavItem("Meus Jogos", Icons.Filled.SportsEsports, mainTab == "meus_jogos" && currentRoute == Routes.LIBRARY) { goLibrary(LibraryFilter.ALL, "meus_jogos") },
@@ -198,6 +205,7 @@ fun HakuXApp(
             BottomNavItem("Ajustes", Icons.Filled.Settings, currentRoute == Routes.SETTINGS) { go(Routes.SETTINGS, "ajustes") },
           ),
         )
+        }
       }
     },
   ) { contentPadding ->
@@ -211,6 +219,7 @@ fun HakuXApp(
         onAbout = { aboutDialog = true },
       )
     }
+    Column(Modifier.weight(1f)) {
     NavHost(nav, startDestination = start, modifier = Modifier.weight(1f).padding(contentPadding)) {
     composable(Routes.MIGRATE) {
       MigrateScreen(onDone = {
@@ -332,6 +341,15 @@ fun HakuXApp(
       )
     }
   }
+    // Em paisagem a linha fica no pé da coluna de conteúdo, acima da
+    // navegação do sistema; na própria tela Downloads ela é redundante.
+    if (showMainTabs && landscape && currentRoute != Routes.DOWNLOADS) {
+      DownloadRow(
+        onOpenDownloads = { go(Routes.DOWNLOADS, "downloads") },
+        modifier = Modifier.navigationBarsPadding(),
+      )
+    }
+    }
   }
   }
   if (aboutDialog) {
