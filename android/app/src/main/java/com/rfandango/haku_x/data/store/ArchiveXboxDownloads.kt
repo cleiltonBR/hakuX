@@ -416,7 +416,10 @@ object ArchiveXboxDownloads {
             completedBytes = 0L
             expectedTotal = connection.contentLengthLong.takeIf { it > 0L } ?: option.bytes
           } else if (offset > 0L) {
-            if (status == HttpURLConnection.HTTP_REQUESTED_RANGE_NOT_SATISFIABLE) {
+            // 416 = Requested Range Not Satisfiable (a constante
+            // correspondente não existe na API usada pelo build —
+            // por isso o literal).
+            if (status == 416) {
               // O servidor não tem mais bytes para enviar: o parcial já
               // contém tudo o que ele tem (o tamanho declarado estava
               // errado). Considera a transferência concluída com o tamanho
