@@ -11,7 +11,6 @@ import android.webkit.DownloadListener
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.documentfile.provider.DocumentFile
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.FilterChipDefaults
@@ -79,8 +78,6 @@ import com.rfandango.haku_x.data.CustomCoverSource
 import com.rfandango.haku_x.data.XboxCoverCache
 import com.rfandango.haku_x.ui.common.HakuXGreen
 import com.rfandango.haku_x.ui.common.XboxSphere
-import com.rfandango.haku_x.data.AppPrefs
-import com.rfandango.haku_x.data.Storage
 import com.rfandango.haku_x.data.store.ArchiveDownload
 import com.rfandango.haku_x.data.store.ArchiveDownloadOption
 import com.rfandango.haku_x.data.store.ArchiveXboxDownloads
@@ -527,23 +524,6 @@ fun DownloadsScreen() {
       notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
   }
-  val prefs = remember { AppPrefs(context) }
-  var destinationUri by remember { mutableStateOf(prefs.downloadFolderUri) }
-  var destinationError by remember { mutableStateOf<String?>(null) }
-  val pickDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-    if (uri != null) {
-      Storage.persistPermission(context, uri)
-      val folder = DocumentFile.fromTreeUri(context, uri)
-      if (Storage.isFolderReady(context, uri) && folder?.canWrite() == true) {
-        prefs.downloadFolderUri = uri
-        if (uri !in prefs.gamesFolders) prefs.gamesFolders = prefs.gamesFolders + uri
-        destinationUri = uri
-        destinationError = null
-      } else {
-        destinationError = "Não foi possível acessar essa pasta para leitura e gravação. Escolha outra pasta."
-      }
-    }
-  }
   Column(
     modifier = Modifier.fillMaxSize().padding(20.dp),
     verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -554,19 +534,6 @@ fun DownloadsScreen() {
         Text("Downloads", style = MaterialTheme.typography.headlineSmall)
         Text("Jogos baixados e extraídos para a Biblioteca", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      Text("Pasta de destino dos jogos", style = MaterialTheme.typography.titleMedium)
-      Text(
-        destinationUri?.let { Storage.folderLabel(context, it) } ?: "Nenhuma pasta selecionada",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-      Button(onClick = { pickDestination.launch(destinationUri) }, modifier = Modifier.fillMaxWidth()) {
-        Text("Escolher pasta de destino")
-      }
-      Text("A pasta escolhida também será adicionada às pastas monitoradas pela Biblioteca.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-      destinationError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
     if (downloads.isEmpty()) {
       Column(

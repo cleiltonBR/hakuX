@@ -9,6 +9,7 @@ import android.text.format.DateFormat
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.documentfile.provider.DocumentFile
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -114,6 +115,8 @@ fun SettingsScreen(
   var textureDumpFormat by remember { mutableStateOf(prefs.textureDumpFormat) }
   var customTexturesEnabled by remember { mutableStateOf(prefs.customTexturesEnabled) }
   var customTexturesFolder by remember { mutableStateOf(prefs.customTexturesFolderUri) }
+  var downloadFolder by remember { mutableStateOf(prefs.downloadFolderUri) }
+  var downloadFolderError by remember { mutableStateOf<String?>(null) }
   var textureDumpFormatDialog by remember { mutableStateOf(false) }
   var replacing by remember { mutableStateOf<Uri?>(null) }     /* the folder a pick replaces; null: adds */
   var removing by remember { mutableStateOf<Uri?>(null) }
@@ -210,6 +213,24 @@ fun SettingsScreen(
       customTexturesFolder = uri
       prefs.customTexturesFolderUri = uri
       if (old != null && old != uri) Storage.releasePermission(context, old)
+    }
+  }
+  /* Destination folder for games downloaded from the integrated store (was on DownloadsScreen). */
+  val pickDownloadFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+    if (uri != null) {
+      Storage.persistPermission(context, uri)
+      val folder = DocumentFile.fromTreeUri(context, uri)
+      if (Storage.isFolderReady(context, uri) && folder?.canWrite() == true) {
+        prefs.downloadFolderUri = uri
+        if (uri !in prefs.gamesFolders) {
+          prefs.gamesFolders = prefs.gamesFolders + uri
+          folders = prefs.gamesFolders
+        }
+        downloadFolder = uri
+        downloadFolderError = null
+      } else {
+        downloadFolderError = "Não foi possível acessar essa pasta para leitura e gravação. Escolha outra pasta."
+      }
     }
   }
     val pickLsfgDll = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -336,6 +357,20 @@ fun SettingsScreen(
         icon = Icons.Filled.Add,
       ) {
         pickFolderToConvert.launch(null)
+      }
+      ListItem(
+        headlineContent = { Text("Pasta de destino dos jogos") },
+        supportingContent = {
+          Text(
+            downloadFolder?.let { Storage.folderLabel(context, it) }
+              ?: "Nenhuma pasta selecionada — os downloads vão para a pasta de jogos",
+          )
+        },
+        modifier = Modifier.clickable { pickDownloadFolder.launch(downloadFolder) },
+      )
+      Hint("A pasta escolhida também será adicionada às pastas monitoradas pela Biblioteca.")
+      downloadFolderError?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 8.dp))
       }
       SwitchItem(
         title = "Carregar capas 3D automaticamente",
