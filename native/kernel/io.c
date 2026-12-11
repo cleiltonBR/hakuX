@@ -1111,21 +1111,97 @@ static void log_disc_missing(NcKernel *k, const char *path, const char *rel)
     }
 }
 
-static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t disposition, uint32_t options,
-                        uint32_t *handle, uint32_t *info)
+/* Every failed open, named: path + NTSTATUS + the guest frames that asked.
+ * The ktrace failure lines carry the status and frames but not the path,
+ * and host-partition misses were only logged under g_trace_io — so a
+ * failing probe between two successful disc opens (Brothers in Arms:
+ * c0000034 right after menu_map.lin and LEGAL_EN.lte open, before the
+ * LEGAL.lte miss that crashes) was invisible. Deduped per path+status:
+ * first occurrence in full, repeats only at powers of ten, so shader
+ * variant probing cannot flood the log. Diagnostic only: statuses and
+ * IoStatusBlock information are untouched. */
+static const char *open_status_name(uint32_t st)
+{
+    switch (st) {
+    case STATUS_OBJECT_NAME_NOT_FOUND: return "arquivo não encontrado";
+    case STATUS_OBJECT_PATH_NOT_FOUND: return "caminho não encontrado";
+    case STATUS_OBJECT_NAME_COLLISION: return "já existe";
+    case STATUS_ACCESS_DENIED: return "acesso negado";
+    case STATUS_DELETE_PENDING: return "exclusão pendente";
+    case STATUS_MEDIA_WRITE_PROTECTED: return "mídia somente leitura";
+    case STATUS_NO_MEDIA_IN_DEVICE: return "sem mídia";
+    case STATUS_FILE_IS_A_DIRECTORY: return "é uma pasta";
+    case STATUS_NOT_A_DIRECTORY: return "não é uma pasta";
+    case NC_STATUS_INVALID_HANDLE: return "handle inválido";
+    case NC_STATUS_INSUFFICIENT_RESOURCES: return "sem recursos";
+    default: return "erro";
+    }
+}
+
+static uint32_t open_fail(NcKernel *k, NcFrame *f, const char *api, const char *path, uint32_t st)
+{
+    struct Seen {
+        char path[512];
+        uint32_t status;
+        unsigned count;
+    };
+    static struct Seen seen[256];
+    static unsigned nseen;
+    static bool overflow_logged;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    unsigned count = 0;
+    bool first = false, overflow = false;
+    pthread_mutex_lock(&lock);
+    for (unsigned i = 0; i < nseen; i++) {
+        if (seen[i].status == st && !strcasecmp(seen[i].path, path)) {
+            count = ++seen[i].count;
+            break;
+        }
+    }
+    if (!count) {
+        if (nseen < 256) {
+            snprintf(seen[nseen].path, sizeof(seen[0].path), "%s", path);
+            seen[nseen].status = st;
+            seen[nseen].count = 1;
+            nseen++;
+            count = 1;
+            first = true;
+        } else if (!overflow_logged) {
+            overflow_logged = true;
+            overflow = true;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    if (overflow) {
+        nc_log("hakuX-native-io",
+               "open: mais de 256 aberturas falhas distintas; as próximas não serão nomeadas");
+    } else if (first) {
+        char frames[96] = "";
+        if (f) {
+            nc_kernel_frame_chain(k, f, frames, sizeof(frames));
+        }
+        nc_log("hakuX-native-io", "open %s: FALHOU status=%08x (%s) via %s | frames%s",
+               path, st, open_status_name(st), api, frames);
+    } else if (count == 10 || count == 100 || count == 1000 || count == 10000) {
+        nc_log("hakuX-native-io", "open %s: FALHOU status=%08x (%s) via %s (repetição %u, resumido)",
+               path, st, open_status_name(st), api, count);
+    }
+    return st;
+}
+
+static uint32_t do_open(NcKernel *k, NcFrame *f, const char *api, uint32_t access, uint32_t attrs,
+                        uint32_t disposition, uint32_t options, uint32_t *handle, uint32_t *info)
 {
     char name[512], path[512];
     ansi(k, nc_vm_rd32(k->vm, attrs + 4), name, sizeof(name));
     const uint32_t root = nc_vm_rd32(k->vm, attrs);
     if (!resolve_name(k, root, name, sizeof(name))) {
         nc_log("hakuX-native-io", "open %s relative to handle %08x: not a directory handle", name, root);
-        return NC_STATUS_INVALID_HANDLE;
+        return open_fail(k, f, api, name, NC_STATUS_INVALID_HANDLE);
     }
     if (!canon(name, path, sizeof(path))) {
         nc_log("hakuX-native-io", "open %s: no such drive", name);
-        return STATUS_OBJECT_PATH_NOT_FOUND;
-    }
-    const char *rel;
+        return open_fail(k, f, api, name, STATUS_OBJECT_PATH_NOT_FOUND);
     const int dev = device_of(path, &rel);
     *info = 5; /* FILE_DOES_NOT_EXIST */
     NcFile *nf = NULL;
@@ -1141,30 +1217,30 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
         const bool in_dir = at == 0 || (at == 3 && !strncmp(path, "\\??", 3)) ||
                             (at == 7 && !strncasecmp(path, "\\Device", 7));
         nc_log("hakuX-native-io", "open %s: unknown device (a missing %s)", path, in_dir ? "name" : "path");
-        return in_dir ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_PATH_NOT_FOUND;
+        return open_fail(k, f, api, path, in_dir ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_PATH_NOT_FOUND);
     }
     if (dev == -1) {
         if (k->disc->fd < 0 && !k->disc->ov) {
-            return STATUS_NO_MEDIA_IN_DEVICE;   /* the dashboard booted with the tray empty */
+            return open_fail(k, f, api, path, STATUS_NO_MEDIA_IN_DEVICE);   /* the dashboard booted with the tray empty */
         }
         if (disposition != FILE_OPEN && disposition != FILE_OPEN_IF) {
-            return STATUS_MEDIA_WRITE_PROTECTED;
+            return open_fail(k, f, api, path, STATUS_MEDIA_WRITE_PROTECTED);
         }
         NcDiscFile df;
         if (!nc_disc_find(k->disc, rel, &df)) {
             log_disc_missing(k, path, rel);
-            return STATUS_OBJECT_NAME_NOT_FOUND;
+            return open_fail(k, f, api, path, STATUS_OBJECT_NAME_NOT_FOUND);
         }
         const bool dir = df.attr & 0x10;
         if ((options & FILE_DIRECTORY_FILE) && !dir) {
-            return dir_mismatch(path, options, STATUS_NOT_A_DIRECTORY);
+            return open_fail(k, f, api, path, dir_mismatch(path, options, STATUS_NOT_A_DIRECTORY));
         }
         if ((options & FILE_NON_DIRECTORY_FILE) && dir) {
-            return dir_mismatch(path, options, STATUS_FILE_IS_A_DIRECTORY);
+            return open_fail(k, f, api, path, dir_mismatch(path, options, STATUS_FILE_IS_A_DIRECTORY));
         }
         nf = file_new();
         if (!nf) {
-            return NC_STATUS_INSUFFICIENT_RESOURCES;
+            return open_fail(k, f, api, path, NC_STATUS_INSUFFICIENT_RESOURCES);
         }
         nf->kind = *rel ? F_DISC : F_VOLUME;
         nf->partition = -1;
@@ -1175,11 +1251,11 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
         /* Partition0 is the whole disk, opened raw for its config sectors:
          * they read as zeros (no refurb or cache records) and writes drop. */
         if (*rel) {
-            return STATUS_OBJECT_NAME_NOT_FOUND;
+            return open_fail(k, f, api, path, STATUS_OBJECT_NAME_NOT_FOUND);
         }
         nf = file_new();
         if (!nf) {
-            return NC_STATUS_INSUFFICIENT_RESOURCES;
+            return open_fail(k, f, api, path, NC_STATUS_INSUFFICIENT_RESOURCES);
         }
         nf->kind = F_VOLUME;
         nf->partition = 0;
@@ -1191,7 +1267,7 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
             if (g_trace_io) {
                 nc_log("hakuX-native-io", "open %s: path not found", path);
             }
-            return STATUS_OBJECT_PATH_NOT_FOUND;
+            return open_fail(k, f, api, path, STATUS_OBJECT_PATH_NOT_FOUND);
         }
         struct stat st;
         bool is_dir = exists && stat(host, &st) == 0 && S_ISDIR(st.st_mode);
@@ -1200,29 +1276,29 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
         }
         if (exists && !is_dir && file_other(NULL, host, true)) {
             nc_log("hakuX-native-io", "open %s: delete pending", path);
-            return STATUS_DELETE_PENDING;
+            return open_fail(k, f, api, path, STATUS_DELETE_PENDING);
         }
         if (exists && disposition == FILE_CREATE) {
-            return STATUS_OBJECT_NAME_COLLISION;
+            return open_fail(k, f, api, path, STATUS_OBJECT_NAME_COLLISION);
         }
         if (!exists && (disposition == FILE_OPEN || disposition == FILE_OVERWRITE)) {
             if (g_trace_io) {
                 nc_log("hakuX-native-io", "open %s: not found", path);
             }
-            return STATUS_OBJECT_NAME_NOT_FOUND;
+            return open_fail(k, f, api, path, STATUS_OBJECT_NAME_NOT_FOUND);
         }
         if (exists && is_dir && (options & FILE_NON_DIRECTORY_FILE)) {
-            return dir_mismatch(path, options, STATUS_FILE_IS_A_DIRECTORY);
+            return open_fail(k, f, api, path, dir_mismatch(path, options, STATUS_FILE_IS_A_DIRECTORY));
         }
         if (exists && !is_dir && (options & FILE_DIRECTORY_FILE)) {
-            return dir_mismatch(path, options, STATUS_NOT_A_DIRECTORY);
+            return open_fail(k, f, api, path, dir_mismatch(path, options, STATUS_NOT_A_DIRECTORY));
         }
         int fd = -1;
         char old_path[320] = "";
         uint64_t old_size = 0;
         if (!exists && (options & FILE_DIRECTORY_FILE)) {
             if (mkdir(host, 0775) != 0) {
-                return STATUS_ACCESS_DENIED;
+                return open_fail(k, f, api, path, STATUS_ACCESS_DENIED);
             }
             is_dir = true;
             *info = 2; /* FILE_CREATED */
@@ -1249,7 +1325,7 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
                 if (old_path[0]) {
                     rename(old_path, host); /* the file as it was */
                 }
-                return STATUS_ACCESS_DENIED;
+                return open_fail(k, f, api, path, STATUS_ACCESS_DENIED);
             }
         } else {
             *info = 1;
@@ -1262,7 +1338,7 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
             if (old_path[0]) {
                 rename(old_path, host);
             }
-            return NC_STATUS_INSUFFICIENT_RESOURCES;
+            return open_fail(k, f, api, path, NC_STATUS_INSUFFICIENT_RESOURCES);
         }
         nf->kind = F_HOST;
         nf->partition = dev;
@@ -1280,7 +1356,8 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
     *handle = file_handle(k, nf);
     nc_log("hakuX-native-io", "open %s -> %s%s", path, nf->is_dir ? "dir " : "",
            *info == 2 ? "(created)" : *info == 3 ? "(overwritten)" : *info == 0 ? "(superseded)" : "");
-    return *handle ? NC_STATUS_SUCCESS : NC_STATUS_INSUFFICIENT_RESOURCES;
+    return *handle ? NC_STATUS_SUCCESS
+           : open_fail(k, f, api, path, NC_STATUS_INSUFFICIENT_RESOURCES);
 }
 
 /* NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, AllocationSize,
@@ -1288,7 +1365,7 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
 static uint64_t NtCreateFile(NcKernel *k, NcFrame *f, const uint32_t *a)
 {
     uint32_t h = 0, info = 0;
-    uint32_t st = do_open(k, a[1], a[2], a[7], a[8], &h, &info);
+    uint32_t st = do_open(k, f, "NtCreateFile", a[1], a[2], a[7], a[8], &h, &info);
     io_status(k, a[3], st, info);
     if (st == NC_STATUS_SUCCESS) {
         nc_vm_wr32(k->vm, a[0], h);
@@ -1300,7 +1377,7 @@ static uint64_t NtCreateFile(NcKernel *k, NcFrame *f, const uint32_t *a)
 static uint64_t NtOpenFile(NcKernel *k, NcFrame *f, const uint32_t *a)
 {
     uint32_t h = 0, info = 0;
-    uint32_t st = do_open(k, a[1], a[2], FILE_OPEN, a[5], &h, &info);
+    uint32_t st = do_open(k, f, "NtOpenFile", a[1], a[2], FILE_OPEN, a[5], &h, &info);
     io_status(k, a[3], st, info);
     if (st == NC_STATUS_SUCCESS) {
         nc_vm_wr32(k->vm, a[0], h);
@@ -2363,7 +2440,7 @@ static uint64_t NtQueryDirectoryFile(NcKernel *k, NcFrame *f, const uint32_t *a)
 static uint64_t NtQueryFullAttributesFile(NcKernel *k, NcFrame *f, const uint32_t *a)
 {
     uint32_t h = 0, info = 0;
-    uint32_t st = do_open(k, 0, a[0], FILE_OPEN, 0, &h, &info);
+    uint32_t st = do_open(k, f, "NtQueryFullAttributesFile", 0, a[0], FILE_OPEN, 0, &h, &info);
     if (st != NC_STATUS_SUCCESS) {
         return st;
     }
