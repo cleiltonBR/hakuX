@@ -416,7 +416,7 @@ fun StoreScreen() {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
           Text("CoolROM · Xbox", style = MaterialTheme.typography.titleLarge, color = Color.White)
-          Text("Catálogo CoolROM aberto dentro da Loja HakuX", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+          Text("Catálogo CoolROM · jogos com capa", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
         TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar", color = HakuXGreen) }
       }
