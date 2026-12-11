@@ -328,17 +328,25 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}, openFavorites:
         unresolvedFavoriteIds = ids.filter { it !in metadata }.toSet()
         message = "Favoritos do CoolROM · ${ids.size} jogo(s)" +
           if (unresolvedFavoriteIds.isNotEmpty()) " · identificando favoritos antigos…" else ""
+        // Resolve em lote: uma única listagem completa casa todos os
+        // ids sem metadados válidos (antigos ou gravados errados pela
+        // identificação anterior), em vez de uma requisição por jogo.
         val missing = unresolvedFavoriteIds.filter { it !in favoriteResolveAttempted }
-        for (id in missing) {
-          favoriteResolveAttempted += id
+        if (missing.isNotEmpty()) {
+          favoriteResolveAttempted += missing
           val resolved = withContext(Dispatchers.IO) {
-            runCatching { CoolRomRepository.fetchGameById(id) }.getOrNull()
+            runCatching { CoolRomRepository.fetchGamesByIds(missing) }
+              .getOrDefault(emptyMap())
           }
-          if (resolved != null && CoolRomFavorites.key(id) in favorites) {
-            CoolRomFavorites.saveMetadata(context, resolved)
-            favoriteGames = favoriteGames.map { if (it.id == id) resolved else it }
+          val stillFavorites = resolved.filterValues {
+            CoolRomFavorites.key(it.id) in favorites
+          }
+          stillFavorites.values.forEach { CoolRomFavorites.saveMetadata(context, it) }
+          if (stillFavorites.isNotEmpty()) {
+            favoriteGames = favoriteGames
+              .map { stillFavorites[it.id] ?: it }
               .sortedBy { it.cleanTitle.lowercase(Locale.ROOT) }
-            unresolvedFavoriteIds = unresolvedFavoriteIds - id
+            unresolvedFavoriteIds = unresolvedFavoriteIds - stillFavorites.keys
           }
         }
         if (unresolvedFavoriteIds.isNotEmpty()) {

@@ -16,8 +16,15 @@ import org.json.JSONObject
  * "coolrom_favorites_meta", um JSON por jogo), então a lista de
  * favoritos funciona sem rede e fora da letra do jogo. Favoritos
  * antigos, só com id, continuam válidos: quem lê resolve os metadados
- * que faltam via CoolRomRepository.fetchGameById e grava aqui — nenhum
- * favorito é descartado na migração.
+ * que faltam via CoolRomRepository.fetchGamesByIds e grava aqui —
+ * nenhum favorito é descartado na migração.
+ *
+ * A primeira identificação dos favoritos antigos gravou metadados
+ * errados (título da listagem "Xbox ROMs (ISOs) - #" e URL só com id,
+ * porque a URL por id redireciona para a página da letra). Essas
+ * entradas são inválidas: metadata() as ignora, então elas voltam a
+ * ser tratadas como não resolvidas e são reidentificadas ao abrir os
+ * Favoritos — sem desfavoritar/refavoritar e sem perder nenhum id.
  */
 object CoolRomFavorites {
   private const val PREFS = "hakux_store_favorites"
@@ -34,7 +41,13 @@ object CoolRomFavorites {
       .map { it.removePrefix(PREFIX) }
       .filter { it.isNotBlank() }
 
-  /** Metadados já persistidos, por id. Entradas inválidas são ignoradas. */
+  /**
+   * Metadados já persistidos e válidos, por id. Entradas inválidas —
+   * incluindo as gravadas pela identificação antiga, com título de
+   * listagem e URL só com id — são ignoradas de propósito: o favorito
+   * continua existindo pelo id e é reidentificado na próxima abertura
+   * dos Favoritos.
+   */
   fun metadata(context: Context): Map<String, CoolRomGame> {
     val raw = prefs(context).getStringSet(META_KEY, emptySet()).orEmpty()
     val result = linkedMapOf<String, CoolRomGame>()
@@ -48,15 +61,20 @@ object CoolRomFavorites {
           region = json.optString("region").takeIf { it.isNotBlank() },
         )
       }.getOrNull() ?: continue
-      if (game.id.isNotBlank() && game.title.isNotBlank() && game.pageUrl.isNotBlank()) {
+      if (CoolRomRepository.isValidGameMetadata(game)) {
         result[game.id] = game
       }
     }
     return result
   }
 
-  /** Grava/atualiza os metadados de um favorito (sem mexer no conjunto de ids). */
+  /**
+   * Grava/atualiza os metadados de um favorito (sem mexer no conjunto
+   * de ids). Metadados inválidos nunca são gravados — é a trava que
+   * impede a identificação errada de voltar a se persistir.
+   */
   fun saveMetadata(context: Context, game: CoolRomGame) {
+    if (!CoolRomRepository.isValidGameMetadata(game)) return
     val current = metadata(context).toMutableMap()
     current[game.id] = game
     writeMetadata(context, current.values)

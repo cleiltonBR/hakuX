@@ -103,30 +103,111 @@ object CoolRomRepository {
 
   /**
    * Resolve um jogo só pelo id (favoritos antigos, gravados antes de os
-   * metadados serem persistidos). Tenta a URL por id seguindo
-   * redirecionamentos até a página canônica /roms/xbox/{id}/{Titulo}.php
-   * e extrai o título do HTML/URL/nome do .7z. Devolve null se não
-   * conseguir — quem chama mantém o favorito visível como placeholder.
+   * metadados serem persistidos, e favoritos cuja identificação anterior
+   * gravou metadados inválidos).
+   *
+   * A URL só com id (/roms/xbox/{id}/) NÃO cai na página do jogo: o site
+   * redireciona para a listagem da letra "#" ("Xbox ROMs (ISOs) - #").
+   * Aceitar o título dessa página foi o bug que deixou todos os
+   * favoritos antigos com o mesmo nome e sem capa. Por isso a resolução
+   * é estrita: só vale link canônico do próprio id no HTML ou URL final
+   * canônica /roms/xbox/{id}/{Titulo}.php com título plausível; título
+   * de listagem nunca é título de jogo. Se a URL por id não resolver,
+   * procura o id na listagem completa ("all"), cujos links já trazem
+   * título e URL canônica. Devolve null se não conseguir — quem chama
+   * mantém o favorito visível como placeholder.
    */
   fun fetchGameById(id: String): CoolRomGame? {
     val cleanId = id.trim()
     if (cleanId.isEmpty() || !cleanId.all { it.isDigit() }) return null
-    val (html, finalUrl) = runCatching { fetchHtmlWithFinalUrl("$BASE/roms/xbox/$cleanId/") }
+    fetchGameByIdDirect(cleanId)?.let { return it }
+    val html = runCatching { fetchHtml("$BASE/roms/xbox/all/") }.getOrNull() ?: return null
+    return findGameInListing(cleanId, html)
+  }
+
+  /**
+   * Resolve vários ids de uma vez (migração/reparo dos favoritos):
+   * baixa a listagem completa uma única vez e casa os ids nela, em vez
+   * de uma requisição por favorito. Ids que não estiverem na listagem
+   * tentam a URL por id com a mesma validação estrita.
+   */
+  fun fetchGamesByIds(ids: Collection<String>): Map<String, CoolRomGame> {
+    val cleanIds = ids.map { it.trim() }
+      .filter { it.isNotEmpty() && it.all { char -> char.isDigit() } }
+      .distinct()
+    if (cleanIds.isEmpty()) return emptyMap()
+    val found = linkedMapOf<String, CoolRomGame>()
+    runCatching { fetchHtml("$BASE/roms/xbox/all/") }.getOrNull()?.let { html ->
+      val wanted = cleanIds.toSet()
+      parseGames(html).filter { it.id in wanted && isValidGameMetadata(it) }
+        .forEach { found[it.id] = it }
+    }
+    for (id in cleanIds) {
+      if (id !in found) fetchGameByIdDirect(id)?.let { found[id] = it }
+    }
+    return found
+  }
+
+  /** URL por id, aceita só se terminar na página canônica do jogo. */
+  private fun fetchGameByIdDirect(id: String): CoolRomGame? {
+    val (html, finalUrl) = runCatching { fetchHtmlWithFinalUrl("$BASE/roms/xbox/$id/") }
       .getOrNull() ?: return null
-    // A própria página pode trazer o link canônico do jogo.
-    parseGames(html).firstOrNull { it.id == cleanId }?.let { return it }
-    val pageUrl = finalUrl.takeIf { it.startsWith("$BASE/roms/xbox/$cleanId/") }
-      ?: "$BASE/roms/xbox/$cleanId/"
-    val title = titleFromHtml(html)
-      ?: titleFromPageUrl(pageUrl)
-      ?: titleFromFileName(html)
-      ?: return null
+    return parseGamePage(id, html, finalUrl)
+  }
+
+  /**
+   * Extrai o jogo de uma página que deveria ser a dele. Se a URL final
+   * não for a canônica do id (ex.: redirecionou para a listagem da
+   * letra), só aceita um link canônico do próprio id dentro do HTML —
+   * título de listagem, slug de outra página e nome de .7z solto numa
+   * listagem não identificam jogo nenhum.
+   */
+  internal fun parseGamePage(id: String, html: String, finalUrl: String): CoolRomGame? {
+    findGameInListing(id, html)?.let { return it }
+    if (!isCanonicalPageUrl(id, finalUrl)) return null
+    val title = listOfNotNull(
+      titleFromHtml(html),
+      titleFromPageUrl(finalUrl),
+      titleFromFileName(html),
+    ).firstOrNull { isPlausibleGameTitle(it) } ?: return null
     return CoolRomGame(
-      id = cleanId,
+      id = id,
       title = title,
-      pageUrl = pageUrl,
+      pageUrl = finalUrl,
       region = parseRegion(title),
     )
+  }
+
+  /** Acha o link canônico de um id numa listagem/busca do catálogo. */
+  internal fun findGameInListing(id: String, html: String): CoolRomGame? =
+    parseGames(html).firstOrNull { it.id == id && isValidGameMetadata(it) }
+
+  /**
+   * Metadados de favorito só valem com título de jogo e URL canônica do
+   * próprio id. Entradas gravadas pela identificação antiga (título da
+   * listagem "Xbox ROMs (ISOs) - #", URL só com id) são inválidas e
+   * devem ser tratadas como não resolvidas, para serem reidentificadas
+   * sem o usuário precisar desfavoritar/refavoritar.
+   */
+  internal fun isValidGameMetadata(game: CoolRomGame): Boolean =
+    game.id.isNotBlank() && game.id.all { it.isDigit() } &&
+      isPlausibleGameTitle(game.title) &&
+      isCanonicalPageUrl(game.id, game.pageUrl)
+
+  private fun isCanonicalPageUrl(id: String, pageUrl: String): Boolean =
+    Regex("""^${Regex.escape(BASE)}/roms/xbox/$id/[^/]+\.php([?#].*)?$""")
+      .matches(pageUrl.trim())
+
+  /** Título de listagem do site nunca é título de jogo. */
+  internal fun isPlausibleGameTitle(title: String): Boolean {
+    val normalized = title.replace(Regex("\\s+"), " ").trim().lowercase(Locale.ROOT)
+    if (normalized.isBlank()) return false
+    if (normalized.contains("roms (isos)")) return false
+    if (Regex("""^xbox roms\b""").containsMatchIn(normalized)) return false
+    if (normalized.contains("browse by letter")) return false
+    if (normalized.endsWith("view list")) return false
+    if (normalized.startsWith("jogo do coolrom #")) return false
+    return true
   }
 
   private fun titleFromHtml(html: String): String? {
@@ -187,7 +268,7 @@ object CoolRomRepository {
       val title = decodeEntities(stripTags(match.groupValues[3]))
         .replace(Regex("\\s+"), " ")
         .trim()
-      if (title.isBlank()) continue
+      if (title.isBlank() || !isPlausibleGameTitle(title)) continue
       val pageUrl = when {
         href.startsWith("$BASE/") -> href
         href.startsWith("/") -> BASE + href
