@@ -42,6 +42,11 @@ void nc_disc_close(NcDisc *d);
 /* Finds a path such as "\\default.xbe" or "media/x.bin" (either slash,
  * case-insensitive). */
 bool nc_disc_find(const NcDisc *d, const char *path, NcDiscFile *out);
+/* Lists the disc's own entries in a folder ("" or "\\" is the root), in
+ * directory-tree order. False when the folder is not on the disc. Used to
+ * prove whether a missing file's folder exists and what it holds. */
+bool nc_disc_list(const NcDisc *d, const char *dir,
+                  void (*fn)(void *ctx, const char *name, uint32_t size, bool is_dir), void *ctx);
 
 /* Reads len bytes at offset off of a file. */
 bool nc_disc_read(const NcDisc *d, const NcDiscFile *f, uint64_t off, void *buf, size_t len);

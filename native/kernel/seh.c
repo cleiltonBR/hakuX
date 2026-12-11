@@ -138,7 +138,17 @@ static bool grd(NcKernel *k, uint32_t va, uint32_t *out)
  * title; no table when the image carries no directory or its table is not
  * mapped, in which case the dispatch falls back to the old stub
  * (HandlerData 0) — a C++ handler then declines exactly as it did before
- * this change. */
+ * this change.
+ *
+ * Retail XBEs do not carry the PE header in the loaded image: the PE base
+ * points into zeroed header/BSS space (Rainbow Six: pe 00011880 reads
+ * MZ=00000000, mapped), so this lookup finds nothing there — and on x86
+ * that is harmless. __except_handler3 reads its scope table from the
+ * registration record, and a C++ frame handler gets its FuncInfo from the
+ * thunk the registration points at, not from HandlerData; the
+ * DispatcherContext is reserved for both. The lookup stays for images
+ * that do carry a PE header (homebrew/debug), but a missing directory
+ * does not explain a handler declining. */
 static uint32_t s_exc_for_base, s_exc_pe, s_exc_dir_va, s_exc_dir_size;
 static uint32_t s_exc_table, s_exc_count, s_exc_image;
 static bool s_exc_tried;
@@ -239,8 +249,11 @@ static bool exc_table(NcKernel *k)
         if (!s_exc_tried || s_exc_for_base != k->xbe_base || s_exc_pe != pe ||
             s_exc_dir_va != dir_va || s_exc_dir_size != dir_size || s_exc_why != fail ||
             s_exc_why_v != fail_v) {
-            nc_log("hakuX-native", "seh: no exception directory for the image at %08x (pe %08x): %s (%08x)",
-                   k->xbe_base, pe, exc_fail_text(fail), fail_v);
+            nc_log("hakuX-native", "seh: no exception directory for the image at %08x (pe %08x): %s (%08x)%s",
+                   k->xbe_base, pe, exc_fail_text(fail), fail_v,
+                   fail == EXC_FAIL_BAD_MZ && !fail_v
+                       ? " (PE header not in the loaded image; x86 SEH handlers do not use HandlerData)"
+                       : "");
         }
         s_exc_tried = true;
         s_exc_for_base = k->xbe_base;
@@ -424,6 +437,15 @@ static NcSeh *push_level(NcKernel *k, NcFrame *f, NcThread *t, uint32_t esp)
 static void unhandled(NcKernel *k, NcFrame *f, NcSeh *l, const char *why)
 {
     char type[96];
+    /* What the handlers were offered, and the last disc file the title
+     * asked for that was not there: an unhandled fault right after a
+     * missing file is the title dereferencing what that file would have
+     * filled, with every handler legitimately declining. */
+    nc_log("hakuX-native", "seh: unhandled %08x at %08x, %u parameter(s) [%08x %08x]%s%s",
+           rd(k, l->rec + ER_CODE), rd(k, l->rec + ER_ADDRESS), rd(k, l->rec + ER_NPARAMS),
+           rd(k, l->rec + ER_INFO), rd(k, l->rec + ER_INFO + 4),
+           k->last_disc_missing[0] ? ", last disc file not found: " : "",
+           k->last_disc_missing[0] ? k->last_disc_missing : "");
     nc_kernel_request_stop(k, f, "seh: unhandled exception %08x at %08x (%s)%s%s", rd(k, l->rec + ER_CODE),
                            rd(k, l->rec + ER_ADDRESS), why, rd(k, l->rec + ER_CODE) == CXX_EXCEPTION ? ", C++ " : "",
                            rd(k, l->rec + ER_CODE) == CXX_EXCEPTION ? cxx_type(k, l->rec, type, sizeof(type)) : "");
@@ -474,11 +496,26 @@ static void step(NcKernel *k, NcFrame *f, NcThread *t)
      * unmapped memory. */
     static unsigned s_dispatch_logged;
     if (s_dispatch_logged++ < 64) {
-        uint32_t rhandler = 0, rscope = 0, rtry = 0;
+        uint32_t rhandler = 0, rscope = 0, rtry = 0, rebp = 0;
         if (grd(k, l->reg + 4, &rhandler) && grd(k, l->reg + 8, &rscope) &&
             grd(k, l->reg + 12, &rtry)) {
-            nc_log("hakuX-native", "seh: dispatch reg %08x handler %08x scopetable %08x trylevel %d%s", l->reg,
-                   rhandler, rscope, (int32_t)rtry, l->unwind ? " (unwind)" : "");
+            grd(k, l->reg + 16, &rebp);
+            nc_log("hakuX-native", "seh: dispatch reg %08x handler %08x scopetable %08x trylevel %d ebp %08x%s",
+                   l->reg, rhandler, rscope, (int32_t)rtry, rebp, l->unwind ? " (unwind)" : "");
+            /* The scope entry the handler will judge by: {previous level,
+             * filter, handler}. A decline with a real filter here is the
+             * title's own __except expression deciding, not the dispatch.
+             * A null scope table with a clean decline means the handler is
+             * not __except_handler3 (that would dereference the table):
+             * a C++ thunk (state at +8) or a custom handler. */
+            if (rscope && (int32_t)rtry >= 0 && rtry < 256) {
+                uint32_t prev = 0, filter = 0, shandler = 0;
+                const uint32_t entry = rscope + rtry * 12;
+                if (grd(k, entry, &prev) && grd(k, entry + 4, &filter) && grd(k, entry + 8, &shandler)) {
+                    nc_log("hakuX-native", "seh:   scope[%u] prev %d filter %08x handler %08x", rtry,
+                           (int32_t)prev, filter, shandler);
+                }
+            }
         } else {
             nc_log("hakuX-native", "seh: dispatch reg %08x: registration unreadable%s", l->reg,
                    l->unwind ? " (unwind)" : "");

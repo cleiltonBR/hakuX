@@ -200,6 +200,7 @@ struct NcKernel {
     uint32_t seh_nested_va, seh_collided_va; /* the kernel's own handlers (seh.c) */
     uint32_t cr2;              /* the last page fault's address */
     uint64_t page_faults;      /* delivered to the title's handler */
+    char last_disc_missing[512]; /* last CdRom0 path not on the disc (io.c; SEH diagnostics) */
     uint64_t vm_commits, vm_decommits; /* virtual memory pages (stats) */
     NcFrame *frame;            /* the frame of the kernel call being run */
     bool in_call;              /* inside a kernel function (fault reports use frame) */

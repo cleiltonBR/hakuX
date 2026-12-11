@@ -140,6 +140,59 @@ static bool disc_find(const NcDisc *d, const char *path, NcDiscFile *out)
     return true;
 }
 
+/* Walks a whole directory tree, reporting every entry. */
+static void dir_walk(const uint8_t *dir, uint32_t size, uint32_t off, unsigned depth, unsigned *seen,
+                     void (*fn)(void *ctx, const char *name, uint32_t size, bool is_dir), void *ctx)
+{
+    if (off + 14 > size || depth > 64 || *seen >= 8192) {
+        return;
+    }
+    const uint8_t *e = dir + off;
+    uint16_t left = nc_rd16(e), right = nc_rd16(e + 2);
+    if (left == 0xFFFF && right == 0xFFFF && e[12] == 0xFF) {
+        return; /* padding */
+    }
+    uint8_t nlen = e[13];
+    if (off + 14 + nlen <= size && nlen) {
+        char name[256];
+        const size_t n = nlen < sizeof(name) - 1 ? nlen : sizeof(name) - 1;
+        memcpy(name, e + 14, n);
+        name[n] = 0;
+        (*seen)++;
+        fn(ctx, name, nc_rd32(e + 8), (e[12] & 0x10) != 0);
+    }
+    if (left && left != 0xFFFF) {
+        dir_walk(dir, size, left * 4u, depth + 1, seen, fn, ctx);
+    }
+    if (right && right != 0xFFFF) {
+        dir_walk(dir, size, right * 4u, depth + 1, seen, fn, ctx);
+    }
+}
+
+bool nc_disc_list(const NcDisc *d, const char *dir,
+                  void (*fn)(void *ctx, const char *name, uint32_t size, bool is_dir), void *ctx)
+{
+    NcDiscFile cur;
+    if (!disc_find(d, dir, &cur) || !(cur.attr & 0x10)) {
+        return false;
+    }
+    if (!cur.size) {
+        return true; /* an empty folder */
+    }
+    uint8_t *buf = malloc(cur.size);
+    if (!buf) {
+        return false;
+    }
+    const bool ok = pread_all(d->fd, buf, cur.size,
+                              d->part_off + (uint64_t)cur.sector * NC_XDVDFS_SECTOR);
+    if (ok) {
+        unsigned seen = 0;
+        dir_walk(buf, cur.size, 0, 0, &seen, fn, ctx);
+    }
+    free(buf);
+    return ok;
+}
+
 /* ---- the overlay (mods) ----
  * Entries keyed by their path, normalized: no leading slash, backslashes,
  * lower case. Added in the mods' order, then sorted (the later of two at a

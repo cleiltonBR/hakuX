@@ -1031,6 +1031,62 @@ static uint32_t dir_mismatch(const char *path, uint32_t options, uint32_t st)
     return st;
 }
 
+/* A disc file the title asked for is not there. Remember it (an unhandled
+ * exception right after one is usually the title dereferencing what the
+ * missing file would have filled) and, once per folder, log what the
+ * folder on the disc actually holds: that separates a file missing from
+ * the image from a lookup that failed to find one that is there. */
+struct DiscListLog {
+    char names[1400];
+    size_t used;
+    unsigned total;
+};
+
+static void disc_list_collect(void *ctx, const char *name, uint32_t size, bool is_dir)
+{
+    struct DiscListLog *l = ctx;
+    (void)size;
+    l->total++;
+    if (l->used + strlen(name) + 3 >= sizeof(l->names)) {
+        return;
+    }
+    l->used += (size_t)snprintf(l->names + l->used, sizeof(l->names) - l->used, "%s%s%s",
+                                l->total > 1 ? ", " : "", name, is_dir ? "/" : "");
+}
+
+static void log_disc_missing(NcKernel *k, const char *path, const char *rel)
+{
+    snprintf(k->last_disc_missing, sizeof(k->last_disc_missing), "%s", path);
+    char parent[512];
+    snprintf(parent, sizeof(parent), "%s", rel);
+    char *slash = strrchr(parent, '\\');
+    if (slash) {
+        *slash = 0;
+    } else {
+        parent[0] = 0;
+    }
+    static char logged[16][512];
+    static unsigned nlogged;
+    for (unsigned i = 0; i < nlogged; i++) {
+        if (!strcasecmp(logged[i], parent)) {
+            nc_log("hakuX-native-io", "open %s: not on the disc", path);
+            return;
+        }
+    }
+    if (nlogged < 16) {
+        snprintf(logged[nlogged++], sizeof(logged[0]), "%s", parent);
+    }
+    struct DiscListLog l = {{0}, 0, 0};
+    if (nc_disc_list(k->disc, parent, disc_list_collect, &l)) {
+        nc_log("hakuX-native-io", "open %s: not on the disc; folder %s on the disc has %u entries: %s%s",
+               path, parent[0] ? parent : "\\", l.total, l.names,
+               l.used + 64 >= sizeof(l.names) ? ", ..." : "");
+    } else {
+        nc_log("hakuX-native-io", "open %s: not on the disc; its folder %s is not on the disc either",
+               path, parent[0] ? parent : "\\");
+    }
+}
+
 static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t disposition, uint32_t options,
                         uint32_t *handle, uint32_t *info)
 {
@@ -1072,7 +1128,7 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
         }
         NcDiscFile df;
         if (!nc_disc_find(k->disc, rel, &df)) {
-            nc_log("hakuX-native-io", "open %s: not on the disc", path);
+            log_disc_missing(k, path, rel);
             return STATUS_OBJECT_NAME_NOT_FOUND;
         }
         const bool dir = df.attr & 0x10;
