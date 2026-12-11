@@ -271,7 +271,7 @@ fun HakuXApp(
         },
       )
     }
-    composable(Routes.STORE) { StoreScreen() }
+    composable(Routes.STORE) { StoreScreen(onOpenDownloads = { go(Routes.DOWNLOADS, "downloads") }) }
     composable(Routes.DOWNLOADS) { DownloadsScreen() }
     composable(
       Routes.MODS,

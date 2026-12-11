@@ -1,6 +1,10 @@
 package com.rfandango.haku_x.ui.store
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
@@ -10,6 +14,10 @@ import android.webkit.URLUtil
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -75,7 +83,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.CustomCoverSource
+import com.rfandango.haku_x.data.Storage
 import com.rfandango.haku_x.data.XboxCoverCache
 import com.rfandango.haku_x.data.store.ArchiveXboxDownloads
 import com.rfandango.haku_x.data.store.CoolRomFileInfo
@@ -157,6 +167,29 @@ private fun isCoolRomHost(host: String): Boolean {
 }
 
 /**
+ * Nome do arquivo a partir do link tokenizado. O link do CoolROM é
+ * dlc.coolrom.com/roms/xbox/<Arquivo>.7z/<token>/... — o nome real está
+ * no meio do caminho, não no fim. URLUtil.guessFileName devolve o último
+ * segmento (o token, sem extensão) e o enqueueDirect rejeitava o download
+ * sem nada aparecer na tela: sem fila, sem linha de progresso, sem
+ * notificação. Aqui procuramos o segmento com extensão de jogo; se não
+ * houver, usamos o título do jogo com .7z.
+ */
+private fun coolRomFileName(url: String, suggested: String?, title: String): String {
+  val extensions = setOf("7z", "zip", "rar", "iso", "xiso", "cso", "cci")
+  fun usable(name: String?): String? {
+    val clean = name?.substringAfterLast('/')?.substringBefore('?')?.trim().orEmpty()
+    val ext = clean.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return clean.takeIf { it.isNotBlank() && ext in extensions }
+  }
+  usable(suggested)?.let { return it }
+  val segments = runCatching { Uri.parse(url).pathSegments }.getOrDefault(emptyList())
+  segments.firstNotNullOfOrNull { usable(Uri.decode(it)) }?.let { return it }
+  val base = title.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "jogo" }
+  return "$base.7z"
+}
+
+/**
  * CoolROM · Xbox como catálogo nativo, igual à Loja archive.org: grade de
  * cartões com capa 3D, título, região e botão "↓ Baixar", letras A–Z e
  * busca. A página do site nunca aparece.
@@ -170,7 +203,7 @@ private fun isCoolRomHost(host: String): Boolean {
  * que é o que o servidor exige (sem isso, HTTP 403).
  */
 @Composable
-internal fun CoolRomStoreScreen() {
+internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
   val context = LocalContext.current
   val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
   val scope = rememberCoroutineScope()
@@ -202,6 +235,35 @@ internal fun CoolRomStoreScreen() {
   var prepFinished by remember { mutableStateOf(false) }
   var prepJob by remember { mutableStateOf<Job?>(null) }
   var prepSession by remember { mutableStateOf(0) }
+  // Destino do download: mesma pasta/pref da Loja archive.org
+  // (Configurações → Jogos). Antes de preparar o link, o usuário vê a
+  // pasta e pode escolher/trocar — igual à estrutura da outra loja.
+  val prefs = remember { AppPrefs(context) }
+  var downloadFolder by remember { mutableStateOf(prefs.downloadFolderUri) }
+  var pendingGame by remember { mutableStateOf<CoolRomGame?>(null) }
+  var folderError by remember { mutableStateOf<String?>(null) }
+  // Falha de preparação/enfileiramento em diálogo, não só na linha de
+  // status pequena (fácil de não ver — foi o relato do usuário).
+  var prepError by remember { mutableStateOf<String?>(null) }
+  val notificationPermission = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { }
+  val pickDownloadFolder = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocumentTree(),
+  ) { uri: Uri? ->
+    if (uri != null) {
+      Storage.persistPermission(context, uri)
+      val folder = DocumentFile.fromTreeUri(context, uri)
+      if (Storage.isFolderReady(context, uri) && folder?.canWrite() == true) {
+        prefs.downloadFolderUri = uri
+        if (uri !in prefs.gamesFolders) prefs.gamesFolders = prefs.gamesFolders + uri
+        downloadFolder = uri
+        folderError = null
+      } else {
+        folderError = "Não foi possível acessar essa pasta para leitura e gravação. Escolha outra pasta."
+      }
+    }
+  }
 
   fun toggleFavorite(id: String) {
     val key = "coolrom:$id"
@@ -295,6 +357,7 @@ internal fun CoolRomStoreScreen() {
     prepFinished = true
     cleanupPrep()
     message = reason
+    prepError = reason
   }
 
   // Link tokenizado capturado: enfileira no HakuX ou abre por fora,
@@ -321,7 +384,7 @@ internal fun CoolRomStoreScreen() {
             context = context,
             title = game.cleanTitle,
             rawUrl = url,
-            suggestedFileName = fileName,
+            suggestedFileName = coolRomFileName(url, fileName, game.cleanTitle),
             totalBytes = sizeBytes.coerceAtLeast(0L),
             requestHeaders = buildMap {
               put("Referer", game.pageUrl)
@@ -330,9 +393,20 @@ internal fun CoolRomStoreScreen() {
             userAgent = userAgent,
           )
         }.onSuccess {
-          message = "Download adicionado à fila. Acompanhe na aba Downloads."
+          message = "Download adicionado à fila. Acompanhe na tela Downloads."
+          Toast.makeText(
+            context,
+            "Baixando ${game.cleanTitle} — acompanhe o progresso em Downloads.",
+            Toast.LENGTH_LONG,
+          ).show()
+          // Progresso visível de imediato: mesma tela da Loja archive.org,
+          // com barra, porcentagem e Pausar/Cancelar. A linha fina e a
+          // notificação continuam valendo fora dela.
+          onOpenDownloads()
         }.onFailure { failure ->
-          message = failure.message ?: "Não foi possível iniciar este download no HakuX."
+          val reason = failure.message ?: "Não foi possível iniciar este download no HakuX."
+          message = reason
+          prepError = reason
         }
       }
       CoolRomPrepTarget.EXTERNAL -> {
@@ -347,8 +421,26 @@ internal fun CoolRomStoreScreen() {
     }
   }
 
+  // Baixar no HakuX passa antes pela confirmação de destino (pasta
+  // atual, escolher/trocar), como na Loja archive.org. Sem pasta, o
+  // usuário escolhe ali mesmo em vez de o download falhar sem aviso.
+  fun requestDownload(game: CoolRomGame) {
+    if (prep != null) return
+    detailsGame = null
+    downloadFolder = prefs.downloadFolderUri
+    folderError = null
+    pendingGame = game
+  }
+
   fun startPrep(game: CoolRomGame, target: CoolRomPrepTarget) {
     if (prep != null) return
+    if (target == CoolRomPrepTarget.HAKUX &&
+      Build.VERSION.SDK_INT >= 33 &&
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+      PackageManager.PERMISSION_GRANTED
+    ) {
+      notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
     detailsGame = null
     prepFinished = false
     prepPageReady = false
@@ -559,7 +651,7 @@ internal fun CoolRomStoreScreen() {
                   colors = ButtonDefaults.buttonColors(containerColor = HakuXGreen, contentColor = Color.White),
                   contentPadding = PaddingValues(horizontal = 3.dp),
                   enabled = prep == null,
-                  onClick = { startPrep(game, CoolRomPrepTarget.HAKUX) },
+                  onClick = { requestDownload(game) },
                 ) {
                   Text(
                     if (prep?.game?.id == game.id) "Preparando…" else "↓  Baixar",
@@ -582,6 +674,68 @@ internal fun CoolRomStoreScreen() {
       }
     }
     if (loading && games.isNotEmpty()) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+  }
+
+  pendingGame?.let { game ->
+    AlertDialog(
+      onDismissRequest = { pendingGame = null },
+      title = { Text("Baixar · ${game.cleanTitle}") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            "Pasta de destino: " + (downloadFolder?.let { Storage.folderPlace(context, it) }
+              ?: "nenhuma pasta selecionada"),
+            style = MaterialTheme.typography.bodyMedium,
+          )
+          Text(
+            if (downloadFolder == null) {
+              "Escolha a pasta onde o jogo será baixado e extraído para poder baixar."
+            } else {
+              "O .7z é baixado e extraído automaticamente nessa pasta, a mesma da Loja archive.org " +
+                "(Configurações → Jogos). Ao confirmar, a tela Downloads abre com o progresso."
+            },
+            style = MaterialTheme.typography.bodySmall,
+          )
+          folderError?.let {
+            Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall)
+          }
+          OutlinedButton(
+            onClick = { pickDownloadFolder.launch(downloadFolder) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, HakuXGreen),
+          ) {
+            Text(
+              if (downloadFolder == null) "Escolher pasta de destino" else "Trocar pasta de destino",
+              color = Color.White,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(
+          enabled = downloadFolder != null,
+          onClick = {
+            pendingGame = null
+            startPrep(game, CoolRomPrepTarget.HAKUX)
+          },
+        ) { Text("Baixar agora", color = HakuXGreen) }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingGame = null }) { Text("Cancelar") }
+      },
+    )
+  }
+
+  prepError?.let { reason ->
+    AlertDialog(
+      onDismissRequest = { prepError = null },
+      title = { Text("Download não iniciado") },
+      text = { Text(reason, style = MaterialTheme.typography.bodyMedium) },
+      confirmButton = {
+        TextButton(onClick = { prepError = null }) { Text("Entendi", color = HakuXGreen) }
+      },
+    )
   }
 
   detailsGame?.let { game ->
@@ -616,7 +770,7 @@ internal fun CoolRomStoreScreen() {
         }
       },
       confirmButton = {
-        TextButton(onClick = { startPrep(game, CoolRomPrepTarget.HAKUX) }) {
+        TextButton(onClick = { requestDownload(game) }) {
           Text("Baixar no HakuX", color = HakuXGreen)
         }
       },

@@ -94,7 +94,7 @@ import kotlinx.coroutines.withContext
 
 /** Xbox Classic online library. The catalog loads automatically and is paginated. */
 @Composable
-fun StoreScreen() {
+fun StoreScreen(onOpenDownloads: () -> Unit = {}) {
   val context = LocalContext.current
   val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
   val scope = rememberCoroutineScope()
@@ -420,7 +420,7 @@ fun StoreScreen() {
         }
         TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar", color = HakuXGreen) }
       }
-      CoolRomStoreScreen()
+      CoolRomStoreScreen(onOpenDownloads = onOpenDownloads)
     } else if (selectedStoreTab == "torrents") {
       TorrentDownloadsScreen(onBack = { selectedStoreTab = "catalog" })
     } else {
@@ -452,7 +452,7 @@ fun StoreScreen() {
               totalBytes = contentLength,
             )
           }.onSuccess {
-            customPageError = "Download adicionado à fila do HakuX. Acompanhe na aba Downloads."
+            customPageError = "Download adicionado à fila do HakuX. Acompanhe na tela Downloads."
           }.onFailure { failure ->
             customPageError = failure.message ?: "Não foi possível iniciar este download."
           }
@@ -481,13 +481,13 @@ fun StoreScreen() {
               }
             }
           }
-          Text("ZIP, RAR e 7z são extraídos automaticamente para a pasta escolhida em Downloads.", style = MaterialTheme.typography.bodySmall)
+          Text("ZIP, RAR e 7z são extraídos automaticamente para a pasta de destino (Configurações → Jogos).", style = MaterialTheme.typography.bodySmall)
         }
       },
       confirmButton = {
         TextButton(enabled = selectedOption != null, onClick = {
           selectedOption?.let { ArchiveXboxDownloads.enqueue(context, game.identifier, game.title, it) }
-          message = "Download adicionado à fila. Acompanhe na aba Downloads."
+          message = "Download adicionado à fila. Acompanhe na tela Downloads."
           selectedGame = null; options = emptyList(); selectedOption = null
         }) { Text("Baixar para a Biblioteca") }
       },

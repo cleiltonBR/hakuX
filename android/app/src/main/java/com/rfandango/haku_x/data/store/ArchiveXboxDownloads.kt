@@ -267,7 +267,7 @@ object ArchiveXboxDownloads {
     val app = context.applicationContext
     require(source.isFile && source.length() > 0L) { "O arquivo recebido pelo torrent não foi localizado ou está vazio." }
     val folderUri = AppPrefs(app).downloadFolderUri
-      ?: error("Escolha uma pasta de destino na tela Downloads antes de importar o jogo.")
+      ?: error("Escolha uma pasta de destino em Configurações → Jogos antes de importar o jogo.")
     check(Storage.isFolderReady(app, folderUri)) { "A pasta de destino da Biblioteca não está disponível." }
     val hasWrite = app.contentResolver.persistedUriPermissions.any { it.uri == folderUri && it.isWritePermission }
     check(hasWrite) { "O HakuX não tem permissão de gravação na pasta da Biblioteca. Selecione-a novamente." }
@@ -384,7 +384,7 @@ object ArchiveXboxDownloads {
     try {
       val prefs = AppPrefs(app)
       val folderUri = prefs.downloadFolderUri
-        ?: error("Escolha uma pasta de destino na tela Downloads antes de baixar.")
+        ?: error("Escolha uma pasta de destino em Configurações → Jogos antes de baixar.")
       check(Storage.isFolderReady(app, folderUri)) { "A pasta de destino não está disponível." }
       val hasWrite = app.contentResolver.persistedUriPermissions.any { it.uri == folderUri && it.isWritePermission }
       check(hasWrite) { "O HakuX não tem permissão de gravação na pasta de destino. Selecione-a novamente." }
