@@ -3,6 +3,7 @@ package com.rfandango.haku_x.ui.store
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.URLUtil
 import android.webkit.WebResourceRequest
@@ -52,6 +53,8 @@ private data class CapturedCoolRomDownload(
   val fileName: String,
   val sizeBytes: Long,
   val referer: String,
+  val cookie: String = "",
+  val userAgent: String? = null,
 )
 
 /**
@@ -70,13 +73,34 @@ private data class CapturedCoolRomDownload(
 internal fun CoolRomStoreScreen() {
   val context = LocalContext.current
   var message by remember { mutableStateOf("Navegue no CoolROM, abra o jogo e toque em Regular Download.") }
-  var pageUrl by remember { mutableStateOf(COOLROM_XBOX_URL) }
+  // Última página do site (coolrom.com) — nunca o link dlc: o Referer tem
+  // de ser a página do jogo. O pageUrl genérico podia virar o próprio link
+  // dlc quando a WebView começava a carregá-lo, e o servidor rejeita
+  // Referer que não seja a página do jogo (HTTP 403).
+  var sitePageUrl by remember { mutableStateOf(COOLROM_XBOX_URL) }
+  var webViewUa by remember { mutableStateOf<String?>(null) }
   var captured by remember { mutableStateOf<CapturedCoolRomDownload?>(null) }
   var webView by remember { mutableStateOf<WebView?>(null) }
 
   fun isCoolRomHost(host: String): Boolean {
     val lower = host.lowercase(Locale.ROOT)
     return lower == "coolrom.com" || lower.endsWith(".coolrom.com")
+  }
+
+  // Junta os cookies da WebView do link de download e da página do jogo
+  // (sem duplicar nomes). O HttpURLConnection não compartilha os cookies
+  // da WebView, e o dlc.coolrom.com rejeita o pedido sem a sessão
+  // criada durante a espera de ~18 s (HTTP 403).
+  fun mergeCoolRomCookies(vararg rawCookies: String?): String {
+    val byName = linkedMapOf<String, String>()
+    rawCookies.forEach { raw ->
+      raw?.split(';')?.forEach { part ->
+        val trimmed = part.trim()
+        val name = trimmed.substringBefore('=', "").trim()
+        if (name.isNotEmpty() && name !in byName) byName[name] = trimmed
+      }
+    }
+    return byName.values.joinToString("; ")
   }
 
   fun acceptDownload(url: String, contentDisposition: String?, mimeType: String?, contentLength: Long) {
@@ -92,11 +116,20 @@ internal fun CoolRomStoreScreen() {
       message = "O CoolROM devolveu um arquivo não reconhecido ($fileName)."
       return
     }
+    val referer = sitePageUrl
+    val cookie = runCatching {
+      mergeCoolRomCookies(
+        CookieManager.getInstance().getCookie(url),
+        CookieManager.getInstance().getCookie(referer),
+      )
+    }.getOrDefault("")
     captured = CapturedCoolRomDownload(
       url = url,
       fileName = fileName,
       sizeBytes = contentLength.coerceAtLeast(0L),
-      referer = pageUrl,
+      referer = referer,
+      cookie = cookie,
+      userAgent = webViewUa,
     )
     message = "Link de download capturado. Escolha como baixar abaixo."
   }
@@ -109,7 +142,11 @@ internal fun CoolRomStoreScreen() {
         rawUrl = item.url,
         suggestedFileName = item.fileName,
         totalBytes = item.sizeBytes,
-        requestHeaders = mapOf("Referer" to item.referer),
+        requestHeaders = buildMap {
+          put("Referer", item.referer)
+          if (item.cookie.isNotBlank()) put("Cookie", item.cookie)
+        },
+        userAgent = item.userAgent,
       )
     }.onSuccess {
       message = "Download adicionado à fila. Acompanhe na aba Downloads."
@@ -166,6 +203,7 @@ internal fun CoolRomStoreScreen() {
           settings.allowFileAccess = false
           settings.allowContentAccess = false
           settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+          webViewUa = settings.userAgentString
           webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
               val target = request.url
@@ -178,11 +216,15 @@ internal fun CoolRomStoreScreen() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-              if (!url.isNullOrBlank()) pageUrl = url
+              // Só a página do site vira Referer; o link dlc.coolrom.com
+              // não pode virar Referer de si mesmo.
+              val host = runCatching { Uri.parse(url) }.getOrNull()?.host?.lowercase(Locale.ROOT).orEmpty()
+              if (!url.isNullOrBlank() && host == "coolrom.com") sitePageUrl = url
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-              if (!url.isNullOrBlank()) pageUrl = url
+              val host = runCatching { Uri.parse(url) }.getOrNull()?.host?.lowercase(Locale.ROOT).orEmpty()
+              if (!url.isNullOrBlank() && host == "coolrom.com") sitePageUrl = url
               message = "Abra um jogo e toque em Regular Download."
             }
           }

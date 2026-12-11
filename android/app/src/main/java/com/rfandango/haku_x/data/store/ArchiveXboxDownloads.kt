@@ -33,6 +33,10 @@ data class ArchiveDownloadOption(
   val bytes: Long,
   val downloadUrl: String,
   val requestHeaders: Map<String, String> = emptyMap(),
+  // User-Agent a usar neste download; null usa o padrão "HakuX-Store/1.0".
+  // Downloads vindos de WebView (ex.: CoolROM) passam o UA do navegador,
+  // porque alguns servidores rejeitam UA desconhecido com HTTP 403.
+  val userAgent: String? = null,
 )
 
 data class ArchiveDownload(
@@ -184,7 +188,7 @@ object ArchiveXboxDownloads {
   }
 
   /** Enqueue a direct file URL detected by the in-app browser. */
-  fun enqueueDirect(context: Context, title: String, rawUrl: String, suggestedFileName: String?, totalBytes: Long = 0L, requestHeaders: Map<String, String> = emptyMap()) {
+  fun enqueueDirect(context: Context, title: String, rawUrl: String, suggestedFileName: String?, totalBytes: Long = 0L, requestHeaders: Map<String, String> = emptyMap(), userAgent: String? = null) {
     require(isAllowedDownloadUrl(rawUrl)) { "Por segurança, só são aceitos downloads HTTP ou HTTPS de hosts públicos." }
     val parsed = URL(rawUrl)
     val candidate = suggestedFileName?.substringAfterLast('/')?.substringAfterLast('\\')
@@ -202,7 +206,7 @@ object ArchiveXboxDownloads {
       .digest(rawUrl.toByteArray(Charsets.UTF_8))
       .take(12).joinToString("") { "%02x".format(it) }
     enqueue(context, identifier, title.ifBlank { safeName.substringBeforeLast('.') },
-      ArchiveDownloadOption(safeName, totalBytes.coerceAtLeast(0L), rawUrl, requestHeaders.filterKeys { it.equals("Cookie", true) || it.equals("Referer", true) }))
+      ArchiveDownloadOption(safeName, totalBytes.coerceAtLeast(0L), rawUrl, requestHeaders.filterKeys { it.equals("Cookie", true) || it.equals("Referer", true) }, userAgent))
   }
 
   /** Follows redirects safely; Range headers are retained for resume. */
@@ -210,6 +214,7 @@ object ArchiveXboxDownloads {
     rawUrl: String,
     offset: Long,
     requestHeaders: Map<String, String>,
+    userAgent: String? = null,
   ): HttpURLConnection {
     var current = URL(rawUrl)
     val originalHost = current.host.lowercase(Locale.ROOT)
@@ -219,7 +224,7 @@ object ArchiveXboxDownloads {
         connectTimeout = 25_000
         readTimeout = 90_000
         instanceFollowRedirects = false
-        setRequestProperty("User-Agent", "HakuX-Store/1.0")
+        setRequestProperty("User-Agent", userAgent?.takeIf { it.isNotBlank() } ?: "HakuX-Store/1.0")
         setRequestProperty("Accept-Encoding", "identity")
         if (offset > 0L) setRequestProperty("Range", "bytes=$offset-")
         if (current.host.equals(originalHost, true)) {
@@ -350,7 +355,7 @@ object ArchiveXboxDownloads {
     val url = item.downloadUrl ?: return
     val key = downloadKey(item.identifier, item.fileName)
     val saved = synchronized(this) { requests[key] }
-    enqueue(context, item.identifier, item.title, ArchiveDownloadOption(item.fileName, item.total, url, saved?.requestHeaders.orEmpty()))
+    enqueue(context, item.identifier, item.title, ArchiveDownloadOption(item.fileName, item.total, url, saved?.requestHeaders.orEmpty(), saved?.userAgent))
   }
 
   private suspend fun processQueue(context: Context) {
@@ -405,7 +410,7 @@ object ArchiveXboxDownloads {
       var transferFinished = option.bytes > 0L && offset >= option.bytes
       var lastTransferError: Exception? = null
       while (!transferFinished && attempt < 4) {
-        val connection = openDownloadConnection(activeOption.downloadUrl, offset, activeOption.requestHeaders)
+        val connection = openDownloadConnection(activeOption.downloadUrl, offset, activeOption.requestHeaders, activeOption.userAgent)
         try {
           val status = connection.responseCode
           if (offset > 0L && status == HttpURLConnection.HTTP_OK) {
