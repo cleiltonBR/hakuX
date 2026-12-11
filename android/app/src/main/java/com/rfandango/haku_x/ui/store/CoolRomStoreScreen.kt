@@ -88,6 +88,7 @@ import com.rfandango.haku_x.data.CustomCoverSource
 import com.rfandango.haku_x.data.Storage
 import com.rfandango.haku_x.data.XboxCoverCache
 import com.rfandango.haku_x.data.store.ArchiveXboxDownloads
+import com.rfandango.haku_x.data.store.CoolRomFavorites
 import com.rfandango.haku_x.data.store.CoolRomFileInfo
 import com.rfandango.haku_x.data.store.CoolRomGame
 import com.rfandango.haku_x.data.store.CoolRomRepository
@@ -203,7 +204,7 @@ private fun coolRomFileName(url: String, suggested: String?, title: String): Str
  * que é o que o servidor exige (sem isso, HTTP 403).
  */
 @Composable
-internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
+internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}, openFavorites: Boolean = false) {
   val context = LocalContext.current
   val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
   val scope = rememberCoroutineScope()
@@ -222,6 +223,15 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
         .getStringSet("ids", emptySet())?.toSet() ?: emptySet()
     )
   }
+  // Favoritos: lista própria, independente de letra/busca. Metadados
+  // persistidos (CoolRomFavorites) fazem a lista funcionar sem rede;
+  // favoritos antigos só com id são resolvidos e gravados na entrada.
+  var favoritesOnly by remember { mutableStateOf(openFavorites) }
+  var favoriteGames by remember { mutableStateOf<List<CoolRomGame>>(emptyList()) }
+  var unresolvedFavoriteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var favoritesLoading by remember { mutableStateOf(false) }
+  val favoriteResolveAttempted = remember { mutableSetOf<String>() }
+  var favoritesJob by remember { mutableStateOf<Job?>(null) }
   var detailsGame by remember { mutableStateOf<CoolRomGame?>(null) }
   var fileInfo by remember { mutableStateOf<CoolRomFileInfo?>(null) }
   var loadJob by remember { mutableStateOf<Job?>(null) }
@@ -265,11 +275,82 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
     }
   }
 
-  fun toggleFavorite(id: String) {
-    val key = "coolrom:$id"
-    favorites = if (key in favorites) favorites - key else favorites + key
+  fun toggleFavorite(game: CoolRomGame) {
+    val key = CoolRomFavorites.key(game.id)
+    val adding = key !in favorites
+    favorites = if (adding) favorites + key else favorites - key
     context.getSharedPreferences("hakux_store_favorites", android.content.Context.MODE_PRIVATE)
       .edit().putStringSet("ids", favorites.toSet()).apply()
+    if (adding) {
+      // Metadados junto do id: é o que faz o favorito aparecer na lista
+      // de Favoritos sem depender da letra/busca nem de rede.
+      CoolRomFavorites.saveMetadata(context, game)
+      if (favoriteGames.none { it.id == game.id }) {
+        favoriteGames = (favoriteGames + game)
+          .sortedBy { it.cleanTitle.lowercase(Locale.ROOT) }
+      }
+      unresolvedFavoriteIds = unresolvedFavoriteIds - game.id
+    } else {
+      favoriteGames = favoriteGames.filterNot { it.id == game.id }
+      unresolvedFavoriteIds = unresolvedFavoriteIds - game.id
+      CoolRomFavorites.pruneMetadata(
+        context,
+        favorites.filter { it.startsWith("coolrom:") }
+          .map { it.removePrefix("coolrom:") }.toSet(),
+      )
+    }
+    if (favoritesOnly) {
+      message = "Favoritos do CoolROM · ${favoriteGames.size} jogo(s)"
+    }
+  }
+
+  // Monta a lista de favoritos a partir dos ids gravados. Quem tem
+  // metadados entra direto (sem rede); favorito antigo só com id entra
+  // como placeholder visível e é resolvido em segundo plano — se a
+  // resolução falhar, ele continua na lista, nunca some.
+  fun loadFavorites(retryUnresolved: Boolean = false) {
+    if (retryUnresolved) favoriteResolveAttempted.clear()
+    favoritesJob?.cancel()
+    favoritesJob = scope.launch {
+      favoritesLoading = true
+      error = null
+      try {
+        val ids = CoolRomFavorites.favoriteIds(context)
+        val metadata = CoolRomFavorites.metadata(context)
+        fun placeholder(id: String) = CoolRomGame(
+          id = id,
+          title = "Jogo do CoolROM #$id",
+          pageUrl = "https://coolrom.com/roms/xbox/$id/",
+          region = null,
+        )
+        favoriteGames = ids.map { metadata[it] ?: placeholder(it) }
+          .sortedBy { it.cleanTitle.lowercase(Locale.ROOT) }
+        unresolvedFavoriteIds = ids.filter { it !in metadata }.toSet()
+        message = "Favoritos do CoolROM · ${ids.size} jogo(s)" +
+          if (unresolvedFavoriteIds.isNotEmpty()) " · identificando favoritos antigos…" else ""
+        val missing = unresolvedFavoriteIds.filter { it !in favoriteResolveAttempted }
+        for (id in missing) {
+          favoriteResolveAttempted += id
+          val resolved = withContext(Dispatchers.IO) {
+            runCatching { CoolRomRepository.fetchGameById(id) }.getOrNull()
+          }
+          if (resolved != null && CoolRomFavorites.key(id) in favorites) {
+            CoolRomFavorites.saveMetadata(context, resolved)
+            favoriteGames = favoriteGames.map { if (it.id == id) resolved else it }
+              .sortedBy { it.cleanTitle.lowercase(Locale.ROOT) }
+            unresolvedFavoriteIds = unresolvedFavoriteIds - id
+          }
+        }
+        if (unresolvedFavoriteIds.isNotEmpty()) {
+          message = "Favoritos do CoolROM · ${favoriteGames.size} jogo(s) · " +
+            "${unresolvedFavoriteIds.size} ainda sem identificação"
+        } else {
+          message = "Favoritos do CoolROM · ${favoriteGames.size} jogo(s)"
+        }
+      } finally {
+        favoritesLoading = false
+      }
+    }
   }
 
   // Só jogos com capa 3D entram na grade. Se nenhum resolver (manifesto de
@@ -296,6 +377,12 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
       message = "Carregando $statusPrefix…"
       try {
         val fetched = withContext(Dispatchers.IO) { fetch() }
+        // Favorito antigo reencontrado na letra/busca: grava os
+        // metadados para ele aparecer na lista de Favoritos.
+        val knownMetadata = CoolRomFavorites.metadata(context)
+        fetched.filter {
+          CoolRomFavorites.key(it.id) in favorites && it.id !in knownMetadata
+        }.forEach { CoolRomFavorites.saveMetadata(context, it) }
         val (visible, coversUnavailable) = withContext(Dispatchers.IO) { filterWithCover(fetched) }
         games = visible
         message = when {
@@ -317,6 +404,7 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
   }
 
   fun loadLetter(selected: String) {
+    favoritesOnly = false
     letter = selected
     searchTerm = ""
     val label = if (selected == "#") "letra #" else "letra ${selected.uppercase(Locale.ROOT)}"
@@ -324,11 +412,14 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
   }
 
   fun loadSearch(term: String) {
+    favoritesOnly = false
     searchTerm = term
     loadGames("busca por \"$term\"") { CoolRomRepository.search(term) }
   }
 
-  LaunchedEffect(Unit) { loadLetter("a") }
+  LaunchedEffect(Unit) {
+    if (openFavorites) loadFavorites() else loadLetter("a")
+  }
 
   LaunchedEffect(detailsGame?.id) {
     fileInfo = null
@@ -478,6 +569,8 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
     }
   }
 
+  val displayedGames = if (favoritesOnly) favoriteGames else games
+
   Column(
     modifier = Modifier.fillMaxSize(),
     verticalArrangement = Arrangement.spacedBy(9.dp),
@@ -510,14 +603,44 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
       horizontalArrangement = Arrangement.spacedBy(7.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      FilterChip(
+        modifier = Modifier.height(38.dp),
+        selected = favoritesOnly,
+        onClick = {
+          if (!favoritesOnly) {
+            favoritesOnly = true
+            searchTerm = ""
+            loadFavorites()
+          }
+        },
+        label = {
+          Text(
+            "♥  Favoritos" + favorites.count { it.startsWith("coolrom:") }
+              .takeIf { it > 0 }?.let { " ($it)" }.orEmpty(),
+            style = MaterialTheme.typography.labelSmall,
+          )
+        },
+        colors = FilterChipDefaults.filterChipColors(
+          selectedContainerColor = Color(0xFF18321D),
+          selectedLabelColor = Color(0xFFFF5252),
+          containerColor = colors.surfaceContainerLow,
+          labelColor = colors.onSurface,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+          enabled = true,
+          selected = favoritesOnly,
+          borderColor = colors.outlineVariant,
+          selectedBorderColor = HakuXGreen,
+        ),
+      )
       val letters = listOf("#") + ('A'..'Z').map { it.toString() }
       letters.forEach { label ->
         val value = if (label == "#") "#" else label.lowercase(Locale.ROOT)
-        val selected = searchTerm.isEmpty() && letter == value
+        val selected = !favoritesOnly && searchTerm.isEmpty() && letter == value
         FilterChip(
           modifier = Modifier.height(38.dp),
           selected = selected,
-          onClick = { if (!loading) loadLetter(value) },
+          onClick = { if (!loading || favoritesOnly) loadLetter(value) },
           label = { Text(label, style = MaterialTheme.typography.labelSmall) },
           colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = HakuXGreen,
@@ -542,7 +665,7 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier.fillMaxWidth(),
     )
-    if (loading && games.isEmpty()) {
+    if ((loading || favoritesLoading) && displayedGames.isEmpty() && !favoritesOnly) {
       Column(
         modifier = Modifier.fillMaxWidth().weight(1f),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -551,7 +674,7 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
         CircularProgressIndicator()
         Text("Buscando jogos do Xbox Clássico…", modifier = Modifier.padding(top = 12.dp))
       }
-    } else if (error != null && games.isEmpty()) {
+    } else if (error != null && displayedGames.isEmpty() && !favoritesOnly) {
       Column(
         modifier = Modifier.fillMaxWidth().weight(1f),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -577,7 +700,7 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 14.dp),
       ) {
-        items(games, key = { it.id }) { game ->
+        items(displayedGames, key = { it.id }) { game ->
           Card(
             modifier = Modifier.fillMaxWidth().clickable { detailsGame = game },
             shape = RoundedCornerShape(16.dp),
@@ -609,7 +732,7 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
                       BorderStroke(1.dp, if (isFavorite) HakuXGreen else Color.White.copy(alpha = 0.35f)),
                       CircleShape,
                     )
-                    .clickable { toggleFavorite(game.id) },
+                    .clickable { toggleFavorite(game) },
                   contentAlignment = Alignment.Center,
                 ) {
                   Icon(
@@ -633,7 +756,11 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
                   overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                  (game.region ?: "Xbox") + " · CoolROM · .7z",
+                  if (game.id in unresolvedFavoriteIds) {
+                    "Favorito antigo · identificando…"
+                  } else {
+                    (game.region ?: "Xbox") + " · CoolROM · .7z"
+                  },
                   style = MaterialTheme.typography.labelMedium,
                   color = colors.onSurfaceVariant,
                   maxLines = 1,
@@ -662,18 +789,29 @@ internal fun CoolRomStoreScreen(onOpenDownloads: () -> Unit = {}) {
             }
           }
         }
-        if (games.isEmpty() && !loading) {
+        if (displayedGames.isEmpty() && !loading && !favoritesLoading) {
           item {
             Text(
-              "Nenhum jogo com capa encontrado aqui.",
+              if (favoritesOnly) {
+                "Você ainda não tem favoritos do CoolROM. Toque no coração de um jogo para ele aparecer aqui."
+              } else {
+                "Nenhum jogo com capa encontrado aqui."
+              },
               modifier = Modifier.padding(18.dp),
               color = colors.onSurfaceVariant,
             )
           }
         }
+        if (favoritesOnly && unresolvedFavoriteIds.isNotEmpty() && !favoritesLoading) {
+          item {
+            TextButton(onClick = { loadFavorites(retryUnresolved = true) }) {
+              Text("Tentar identificar novamente", color = HakuXGreen)
+            }
+          }
+        }
       }
     }
-    if (loading && games.isNotEmpty()) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    if ((loading || favoritesLoading) && displayedGames.isNotEmpty()) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
   }
 
   pendingGame?.let { game ->

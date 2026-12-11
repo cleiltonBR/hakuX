@@ -100,6 +100,10 @@ fun StoreScreen(onOpenDownloads: () -> Unit = {}) {
   val scope = rememberCoroutineScope()
   var query by remember { mutableStateOf("") }
   var selectedStoreTab by remember { mutableStateOf("catalog") }
+  // Ponte para os favoritos do CoolROM: o filtro Favoritos daqui só
+  // lista jogos do catálogo archive.org; os do CoolROM (chaves
+  // "coolrom:<id>") aparecem na aba CoolROM, no chip Favoritos dela.
+  var coolRomOpenFavorites by remember { mutableStateOf(false) }
   var customUrl by remember { mutableStateOf("") }
   var activeCustomUrl by remember { mutableStateOf("") }
   var customPageError by remember { mutableStateOf<String?>(null) }
@@ -171,6 +175,13 @@ fun StoreScreen(onOpenDownloads: () -> Unit = {}) {
     if (alphabetical) filtered.sortedBy { it.title.lowercase(java.util.Locale.ROOT) } else filtered
   }
   LaunchedEffect(Unit) { loadCatalog(reset = true, term = "") }
+  // Favoritos podem mudar na aba CoolROM; relê ao voltar ao catálogo.
+  LaunchedEffect(selectedStoreTab) {
+    if (selectedStoreTab == "catalog") {
+      favorites = context.getSharedPreferences("hakux_store_favorites", android.content.Context.MODE_PRIVATE)
+        .getStringSet("ids", emptySet())?.toSet() ?: emptySet()
+    }
+  }
   LaunchedEffect(gridState, visibleGames.size, hasMore, loading, loadedQuery, query) {
     androidx.compose.runtime.snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
       .collect { lastVisible ->
@@ -226,7 +237,7 @@ fun StoreScreen(onOpenDownloads: () -> Unit = {}) {
           }
         }
         androidx.compose.material3.OutlinedButton(
-          onClick = { selectedStoreTab = "coolrom" },
+          onClick = { coolRomOpenFavorites = false; selectedStoreTab = "coolrom" },
           modifier = Modifier.weight(1f).height(40.dp),
           shape = RoundedCornerShape(20.dp),
           border = BorderStroke(1.dp, HakuXGreen),
@@ -320,6 +331,19 @@ fun StoreScreen(onOpenDownloads: () -> Unit = {}) {
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth(),
       )
+    val coolRomFavoriteCount = favorites.count { it.startsWith("coolrom:") }
+    if (favoritesOnly && coolRomFavoriteCount > 0) {
+      TextButton(
+        onClick = { coolRomOpenFavorites = true; selectedStoreTab = "coolrom" },
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(
+          "♥  $coolRomFavoriteCount favorito(s) do CoolROM — ver na aba CoolROM",
+          color = HakuXGreen,
+          style = MaterialTheme.typography.labelMedium,
+        )
+      }
+    }
     if (loading && results.isEmpty()) {
       Column(modifier = Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         CircularProgressIndicator()
@@ -390,7 +414,7 @@ fun StoreScreen(onOpenDownloads: () -> Unit = {}) {
           }
         }
         if (visibleGames.isEmpty() && !loading) {
-          item { Text(if (favoritesOnly) "Você ainda não adicionou jogos aos favoritos nesta parte do catálogo." else "Nenhum jogo encontrado nesta categoria.", modifier = Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+          item { Text(if (favoritesOnly) "Nenhum favorito do catálogo archive.org carregado aqui. Favoritos do CoolROM ficam no chip ♥ Favoritos da aba CoolROM." else "Nenhum jogo encontrado nesta categoria.", modifier = Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         if (hasMore) {
           item {
@@ -420,7 +444,7 @@ fun StoreScreen(onOpenDownloads: () -> Unit = {}) {
         }
         TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar", color = HakuXGreen) }
       }
-      CoolRomStoreScreen(onOpenDownloads = onOpenDownloads)
+      CoolRomStoreScreen(onOpenDownloads = onOpenDownloads, openFavorites = coolRomOpenFavorites)
     } else if (selectedStoreTab == "torrents") {
       TorrentDownloadsScreen(onBack = { selectedStoreTab = "catalog" })
     } else {

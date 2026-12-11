@@ -101,7 +101,66 @@ object CoolRomRepository {
     return CoolRomFileInfo(fileName = fileName, sizeLabel = size)
   }
 
-  private fun fetchHtml(url: String): String {
+  /**
+   * Resolve um jogo só pelo id (favoritos antigos, gravados antes de os
+   * metadados serem persistidos). Tenta a URL por id seguindo
+   * redirecionamentos até a página canônica /roms/xbox/{id}/{Titulo}.php
+   * e extrai o título do HTML/URL/nome do .7z. Devolve null se não
+   * conseguir — quem chama mantém o favorito visível como placeholder.
+   */
+  fun fetchGameById(id: String): CoolRomGame? {
+    val cleanId = id.trim()
+    if (cleanId.isEmpty() || !cleanId.all { it.isDigit() }) return null
+    val (html, finalUrl) = runCatching { fetchHtmlWithFinalUrl("$BASE/roms/xbox/$cleanId/") }
+      .getOrNull() ?: return null
+    // A própria página pode trazer o link canônico do jogo.
+    parseGames(html).firstOrNull { it.id == cleanId }?.let { return it }
+    val pageUrl = finalUrl.takeIf { it.startsWith("$BASE/roms/xbox/$cleanId/") }
+      ?: "$BASE/roms/xbox/$cleanId/"
+    val title = titleFromHtml(html)
+      ?: titleFromPageUrl(pageUrl)
+      ?: titleFromFileName(html)
+      ?: return null
+    return CoolRomGame(
+      id = cleanId,
+      title = title,
+      pageUrl = pageUrl,
+      region = parseRegion(title),
+    )
+  }
+
+  private fun titleFromHtml(html: String): String? {
+    val heading = Regex("""(?is)<h1[^>]*>(.*?)</h1>""").find(html)?.groupValues?.get(1)
+    val fromHeading = heading?.let { decodeEntities(stripTags(it)).replace(Regex("\\s+"), " ").trim() }
+    if (!fromHeading.isNullOrBlank()) return fromHeading
+    val pageTitle = Regex("""(?is)<title[^>]*>(.*?)</title>""").find(html)?.groupValues?.get(1)
+      ?.let { decodeEntities(stripTags(it)).replace(Regex("\\s+"), " ").trim() }
+      ?: return null
+    // Títulos do site vêm como "<Jogo> ROM (ISO) Download for Xbox - CoolROM.com"
+    // ou variantes em português; corta nos marcadores conhecidos.
+    val cut = listOf(" ROM ", " ROM(", " Download", " - CoolROM", " | CoolROM")
+      .mapNotNull { marker -> pageTitle.indexOf(marker).takeIf { it > 0 } }
+      .minOrNull()
+    return (if (cut != null) pageTitle.substring(0, cut) else pageTitle)
+      .trim().takeIf { it.isNotBlank() }
+  }
+
+  private fun titleFromPageUrl(pageUrl: String): String? {
+    val slug = Regex("""/roms/xbox/\d+/([^/]+)\.php""").find(pageUrl)?.groupValues?.get(1)
+      ?: return null
+    return slug.replace('_', ' ').replace(Regex("\\s+"), " ").trim()
+      .takeIf { it.isNotBlank() }
+  }
+
+  private fun titleFromFileName(html: String): String? {
+    val fileName = Regex("""[A-Za-z0-9_\-.]+\.7z""").find(stripTags(html))?.value ?: return null
+    return fileName.removeSuffix(".7z").replace('_', ' ')
+      .replace(Regex("\\s+"), " ").trim().takeIf { it.isNotBlank() }
+  }
+
+  private fun fetchHtml(url: String): String = fetchHtmlWithFinalUrl(url).first
+
+  private fun fetchHtmlWithFinalUrl(url: String): Pair<String, String> {
     val connection = (URL(url).openConnection() as HttpURLConnection).apply {
       connectTimeout = 15_000
       readTimeout = 30_000
@@ -113,7 +172,8 @@ object CoolRomRepository {
     try {
       val status = connection.responseCode
       require(status in 200..299) { "O CoolROM respondeu HTTP $status ao carregar o catálogo." }
-      return connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+      val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+      return body to connection.url.toString()
     } finally {
       connection.disconnect()
     }
