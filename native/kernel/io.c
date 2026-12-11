@@ -1040,6 +1040,9 @@ struct DiscListLog {
     char names[1400];
     size_t used;
     unsigned total;
+    const char *want; /* the requested file's name, for the presence check */
+    bool present;     /* want is in the full enumeration, case-insensitive */
+    bool truncated;   /* names overflowed: the printed list is partial */
 };
 
 static void disc_list_collect(void *ctx, const char *name, uint32_t size, bool is_dir)
@@ -1047,7 +1050,11 @@ static void disc_list_collect(void *ctx, const char *name, uint32_t size, bool i
     struct DiscListLog *l = ctx;
     (void)size;
     l->total++;
+    if (l->want && !strcasecmp(l->want, name)) {
+        l->present = true;
+    }
     if (l->used + strlen(name) + 3 >= sizeof(l->names)) {
+        l->truncated = true;
         return;
     }
     l->used += (size_t)snprintf(l->names + l->used, sizeof(l->names) - l->used, "%s%s%s",
@@ -1076,11 +1083,16 @@ static void log_disc_missing(NcKernel *k, const char *path, const char *rel)
     if (nlogged < 16) {
         snprintf(logged[nlogged++], sizeof(logged[0]), "%s", parent);
     }
-    struct DiscListLog l = {{0}, 0, 0};
+    const char *want = slash ? slash + 1 : rel;
+    struct DiscListLog l = {{0}, 0, 0, want, false, false};
     if (nc_disc_list(k->disc, parent, disc_list_collect, &l)) {
-        nc_log("hakuX-native-io", "open %s: not on the disc; folder %s on the disc has %u entries: %s%s",
-               path, parent[0] ? parent : "\\", l.total, l.names,
-               l.used + 64 >= sizeof(l.names) ? ", ..." : "");
+        /* The name list truncates; the total and the presence flag do not:
+         * they cover the folder's full enumeration. */
+        nc_log("hakuX-native-io",
+               "open %s: not on the disc; folder %s on the disc has %u entries; "
+               "'%s' is %s in the full listing: %s%s",
+               path, parent[0] ? parent : "\\", l.total, want,
+               l.present ? "PRESENT" : "absent", l.names, l.truncated ? ", ..." : "");
     } else {
         nc_log("hakuX-native-io", "open %s: not on the disc; its folder %s is not on the disc either",
                path, parent[0] ? parent : "\\");

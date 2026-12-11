@@ -81,27 +81,106 @@ static bool name_eq(const uint8_t *a, size_t alen, const char *b, size_t blen)
     return true;
 }
 
-/* Depth-first over the whole tree: robust against any ordering differences. */
-static bool dir_search(const uint8_t *dir, uint32_t size, uint32_t off, const char *name,
-                       size_t namelen, NcDiscFile *out, unsigned depth)
+/* Iterative depth-first walk over the whole tree: robust against any
+ * ordering differences. No depth cap: some images build degenerate
+ * (sorted-chain) directory trees, where depth == entry index and a depth
+ * limit makes every entry past it invisible ("not on the disc" for files
+ * that are there — Rainbow Six, Brothers in Arms, 2026-12-11). Bounded
+ * instead by the directory itself: child offsets must land inside it,
+ * each offset is visited at most once (cycles and shared children cannot
+ * loop), and the entry count cannot exceed what the bytes can hold.
+ * fn returns false to stop early. Pre-order: node, left, right. */
+typedef bool (*DirEntryFn)(void *ctx, const uint8_t *e);
+
+static void dir_for_each(const uint8_t *dir, uint32_t size, DirEntryFn fn, void *ctx)
 {
-    if (off + 14 > size || depth > 64) {
+    if (size < 14) {
+        return;
+    }
+    const uint32_t max_entries = size / 14 + 1;
+    /* Visited offsets, one bit per byte offset in the directory. */
+    uint8_t *visited = calloc(size / 8 + 1, 1);
+    uint32_t *stack = NULL;
+    size_t sp = 0, cap = 0;
+    if (!visited) {
+        return;
+    }
+#define DIR_PUSH(off)                                                                              \
+    do {                                                                                           \
+        const uint32_t o_ = (off);                                                                 \
+        if (o_ + 14 <= size && !(visited[o_ / 8] & (1u << (o_ % 8)))) {                            \
+            visited[o_ / 8] |= (uint8_t)(1u << (o_ % 8));                                          \
+            if (sp == cap) {                                                                      \
+                const size_t ncap = cap ? cap * 2 : 64;                                            \
+                uint32_t *ns = realloc(stack, ncap * sizeof(*ns));                                 \
+                if (!ns) {                                                                         \
+                    free(stack);                                                                   \
+                    free(visited);                                                                 \
+                    return;                                                                        \
+                }                                                                                  \
+                stack = ns;                                                                        \
+                cap = ncap;                                                                        \
+            }                                                                                      \
+            stack[sp++] = o_;                                                                      \
+        }                                                                                          \
+    } while (0)
+    DIR_PUSH(0);
+    uint32_t seen = 0;
+    while (sp) {
+        const uint32_t off = stack[--sp];
+        if (++seen > max_entries) {
+            break;
+        }
+        const uint8_t *e = dir + off;
+        const uint16_t left = nc_rd16(e), right = nc_rd16(e + 2);
+        if (left == 0xFFFF && right == 0xFFFF && e[12] == 0xFF) {
+            continue; /* padding */
+        }
+        if (!fn(ctx, e)) {
+            break;
+        }
+        /* Right first, so left pops first (pre-order as before). */
+        if (right && right != 0xFFFF) {
+            DIR_PUSH(right * 4u);
+        }
+        if (left && left != 0xFFFF) {
+            DIR_PUSH(left * 4u);
+        }
+    }
+#undef DIR_PUSH
+    free(stack);
+    free(visited);
+}
+
+struct DirSearch {
+    const uint8_t *dir;
+    uint32_t size;
+    const char *name;
+    size_t namelen;
+    NcDiscFile *out;
+    bool found;
+};
+
+static bool dir_search_entry(void *ctx, const uint8_t *e)
+{
+    struct DirSearch *s = ctx;
+    const uint8_t nlen = e[13];
+    if ((uint32_t)(e - s->dir) + 14 + nlen <= s->size && name_eq(e + 14, nlen, s->name, s->namelen)) {
+        s->out->sector = nc_rd32(e + 4);
+        s->out->size = nc_rd32(e + 8);
+        s->out->attr = e[12];
+        s->found = true;
         return false;
     }
-    const uint8_t *e = dir + off;
-    uint16_t left = nc_rd16(e), right = nc_rd16(e + 2);
-    if (left == 0xFFFF && right == 0xFFFF && e[12] == 0xFF) {
-        return false; /* padding */
-    }
-    uint8_t nlen = e[13];
-    if (off + 14 + nlen <= size && name_eq(e + 14, nlen, name, namelen)) {
-        out->sector = nc_rd32(e + 4);
-        out->size = nc_rd32(e + 8);
-        out->attr = e[12];
-        return true;
-    }
-    return (left && left != 0xFFFF && dir_search(dir, size, left * 4u, name, namelen, out, depth + 1)) ||
-           (right && right != 0xFFFF && dir_search(dir, size, right * 4u, name, namelen, out, depth + 1));
+    return true;
+}
+
+static bool dir_search(const uint8_t *dir, uint32_t size, const char *name, size_t namelen,
+                       NcDiscFile *out)
+{
+    struct DirSearch s = {dir, size, name, namelen, out, false};
+    dir_for_each(dir, size, dir_search_entry, &s);
+    return s.found;
 }
 
 /* the disc's own files */
@@ -129,7 +208,7 @@ static bool disc_find(const NcDisc *d, const char *path, NcDiscFile *out)
         }
         bool ok = pread_all(d->fd, dir, cur.size,
                             d->part_off + (uint64_t)cur.sector * NC_XDVDFS_SECTOR) &&
-                  dir_search(dir, cur.size, 0, p, (size_t)(end - p), &cur, 0);
+                  dir_search(dir, cur.size, p, (size_t)(end - p), &cur);
         free(dir);
         if (!ok) {
             return false;
@@ -140,33 +219,34 @@ static bool disc_find(const NcDisc *d, const char *path, NcDiscFile *out)
     return true;
 }
 
-/* Walks a whole directory tree, reporting every entry. */
-static void dir_walk(const uint8_t *dir, uint32_t size, uint32_t off, unsigned depth, unsigned *seen,
-                     void (*fn)(void *ctx, const char *name, uint32_t size, bool is_dir), void *ctx)
+/* Walks a whole directory tree, reporting every entry (no entry cap: the
+ * count a listing reports must be the folder's true total). */
+struct DirWalk {
+    const uint8_t *dir;
+    uint32_t size;
+    void (*fn)(void *ctx, const char *name, uint32_t size, bool is_dir);
+    void *ctx;
+};
+
+static bool dir_walk_entry(void *ctx, const uint8_t *e)
 {
-    if (off + 14 > size || depth > 64 || *seen >= 8192) {
-        return;
-    }
-    const uint8_t *e = dir + off;
-    uint16_t left = nc_rd16(e), right = nc_rd16(e + 2);
-    if (left == 0xFFFF && right == 0xFFFF && e[12] == 0xFF) {
-        return; /* padding */
-    }
-    uint8_t nlen = e[13];
-    if (off + 14 + nlen <= size && nlen) {
+    struct DirWalk *w = ctx;
+    const uint8_t nlen = e[13];
+    if ((uint32_t)(e - w->dir) + 14 + nlen <= w->size && nlen) {
         char name[256];
         const size_t n = nlen < sizeof(name) - 1 ? nlen : sizeof(name) - 1;
         memcpy(name, e + 14, n);
         name[n] = 0;
-        (*seen)++;
-        fn(ctx, name, nc_rd32(e + 8), (e[12] & 0x10) != 0);
+        w->fn(w->ctx, name, nc_rd32(e + 8), (e[12] & 0x10) != 0);
     }
-    if (left && left != 0xFFFF) {
-        dir_walk(dir, size, left * 4u, depth + 1, seen, fn, ctx);
-    }
-    if (right && right != 0xFFFF) {
-        dir_walk(dir, size, right * 4u, depth + 1, seen, fn, ctx);
-    }
+    return true;
+}
+
+static void dir_walk(const uint8_t *dir, uint32_t size,
+                     void (*fn)(void *ctx, const char *name, uint32_t size, bool is_dir), void *ctx)
+{
+    struct DirWalk w = {dir, size, fn, ctx};
+    dir_for_each(dir, size, dir_walk_entry, &w);
 }
 
 bool nc_disc_list(const NcDisc *d, const char *dir,
@@ -186,8 +266,7 @@ bool nc_disc_list(const NcDisc *d, const char *dir,
     const bool ok = pread_all(d->fd, buf, cur.size,
                               d->part_off + (uint64_t)cur.sector * NC_XDVDFS_SECTOR);
     if (ok) {
-        unsigned seen = 0;
-        dir_walk(buf, cur.size, 0, 0, &seen, fn, ctx);
+        dir_walk(buf, cur.size, fn, ctx);
     }
     free(buf);
     return ok;
