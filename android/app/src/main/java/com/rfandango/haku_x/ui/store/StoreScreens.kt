@@ -226,6 +226,18 @@ fun StoreScreen() {
           }
         }
         androidx.compose.material3.OutlinedButton(
+          onClick = { selectedStoreTab = "coolrom" },
+          modifier = Modifier.weight(1f).height(40.dp),
+          shape = RoundedCornerShape(20.dp),
+          border = BorderStroke(1.dp, HakuXGreen),
+          contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text("C", color = HakuXGreen, style = MaterialTheme.typography.titleMedium)
+            Text("CoolROM", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+          }
+        }
+        androidx.compose.material3.OutlinedButton(
           onClick = { selectedStoreTab = "link" },
           modifier = Modifier.weight(1.15f).height(40.dp),
           shape = RoundedCornerShape(20.dp),
@@ -400,15 +412,15 @@ fun StoreScreen() {
         TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar", color = HakuXGreen) }
       }
       MinervaArchiveStoreScreen(onOpenDownloads = { selectedStoreTab = "torrents" })
-    } else if (selectedStoreTab == "vimm") {
+    } else if (selectedStoreTab == "coolrom") {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
-          Text("Vimm's Lair · Xbox Vault", style = MaterialTheme.typography.titleLarge, color = Color.White)
-          Text("Catálogo oficial aberto dentro da Loja HakuX", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+          Text("CoolROM · Xbox", style = MaterialTheme.typography.titleLarge, color = Color.White)
+          Text("Catálogo CoolROM aberto dentro da Loja HakuX", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
         TextButton(onClick = { selectedStoreTab = "catalog" }) { Text("Voltar", color = HakuXGreen) }
       }
-      VimmXboxNativeCatalog()
+      CoolRomStoreScreen()
     } else if (selectedStoreTab == "torrents") {
       TorrentDownloadsScreen(onBack = { selectedStoreTab = "catalog" })
     } else {
@@ -480,32 +492,6 @@ fun StoreScreen() {
         }) { Text("Baixar para a Biblioteca") }
       },
       dismissButton = { TextButton(onClick = { selectedGame = null; options = emptyList(); selectedOption = null }) { Text("Cancelar") } },
-    )
-  }
-}
-
-/** Official Vimm Xbox Vault browser. It does not intercept or automate protected-game downloads. */
-@Composable
-private fun VimmXboxVaultBrowser() {
-  Column(modifier = Modifier.fillMaxSize()) {
-    AndroidView(
-      modifier = Modifier.fillMaxWidth().weight(1f),
-      factory = { context ->
-        WebView(context).apply {
-          settings.javaScriptEnabled = true
-          settings.domStorageEnabled = true
-          settings.allowFileAccess = false
-          settings.allowContentAccess = false
-          settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-          webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-              val host = request.url.host?.lowercase(java.util.Locale.ROOT).orEmpty()
-              return host != "vimm.net" && !host.endsWith(".vimm.net")
-            }
-          }
-          loadUrl("https://vimm.net/vault/Xbox")
-        }
-      },
     )
   }
 }
