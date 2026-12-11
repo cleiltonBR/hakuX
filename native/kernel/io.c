@@ -1202,6 +1202,8 @@ static uint32_t do_open(NcKernel *k, NcFrame *f, const char *api, uint32_t acces
     if (!canon(name, path, sizeof(path))) {
         nc_log("hakuX-native-io", "open %s: no such drive", name);
         return open_fail(k, f, api, name, STATUS_OBJECT_PATH_NOT_FOUND);
+    }
+    const char *rel;
     const int dev = device_of(path, &rel);
     *info = 5; /* FILE_DOES_NOT_EXIST */
     NcFile *nf = NULL;
