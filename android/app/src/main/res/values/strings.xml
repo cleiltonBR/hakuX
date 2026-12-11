@@ -226,7 +226,7 @@
   <string name="settings_upscale_nve">HakuX NVE (experimental · detalhes com detecção de bordas)</string>
   <string name="settings_section_console">Console</string>
   <string name="settings_language">Idioma</string>
-  <string name="settings_language_desc">Os jogos mostram texto e fala nele quando o têm; os outros mantêm o deles. Vale a partir da próxima vez que o jogo iniciar.</string>
+  <string name="settings_language_desc">Os jogos mostram texto e fala nele quando o têm; os outros mantêm o deles. Alguns jogos fecham ao iniciar se o disco não tiver o idioma escolhido — nesses, escolha outro idioma nas opções do jogo. Vale a partir da próxima vez que o jogo iniciar.</string>
   <string name="settings_language_auto">Automático: o do celular (%1$s)</string>
   <string name="settings_console_timing">Temporização das unidades do console</string>
   <string name="settings_console_timing_desc">As leituras do disco e do disco rígido levam tempo, um quarto do tempo do console no mais rápido, para que as outras threads do jogo rodem enquanto ele carrega, como os jogos esperam (desligado, alguns podem travar: Morrowind ao sair de um prédio). Os carregamentos ficam mais lentos.</string>

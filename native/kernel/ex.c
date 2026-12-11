@@ -145,6 +145,11 @@ void nc_kernel_set_language(int language)
     g_language = language >= 1 && language <= 9 ? language : 0;
 }
 
+int nc_kernel_language(void)
+{
+    return g_language;
+}
+
 /* The app's time zone (nc_kernel_set_time_zone): minutes east of UTC. */
 static int g_tz_minutes;
 

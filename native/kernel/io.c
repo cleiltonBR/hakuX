@@ -1084,6 +1084,18 @@ static void log_disc_missing(NcKernel *k, const char *path, const char *rel)
         snprintf(logged[nlogged++], sizeof(logged[0]), "%s", parent);
     }
     const char *want = slash ? slash + 1 : rel;
+    /* A title whose disc lacks the console language may build a generic
+     * file name (no language suffix), miss it, and dereference the failed
+     * load unchecked (Brothers in Arms: LEGAL.lte with language 9, the
+     * disc holding only _DE/_EN/_ES/_FR/_IT). Name the way out in the log:
+     * the per-game language setting, set to a language the disc has. */
+    if (nc_kernel_language() > 1) {
+        nc_log("hakuX-native-io",
+               "open %s: console language is %d; if this disc has no such "
+               "language the title may not handle the missing file — try "
+               "the per-game Idioma setting in a language the disc has",
+               path, nc_kernel_language());
+    }
     struct DiscListLog l = {{0}, 0, 0, want, false, false};
     if (nc_disc_list(k->disc, parent, disc_list_collect, &l)) {
         /* The name list truncates; the total and the presence flag do not:
