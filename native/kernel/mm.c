@@ -278,6 +278,15 @@ static uint64_t NtAllocateVirtualMemory(NcKernel *k, NcFrame *f, const uint32_t 
         return NC_STATUS_INVALID_PARAMETER;
     }
 
+    /* A reservation this call creates: if the commit then fails, the whole
+     * call fails and the reservation must go with it. Keeping it leaked the
+     * address space: Beat Down sizes its heap by asking VirtualAlloc(NULL,
+     * 128 MiB, MEM_COMMIT) and 32 KiB less each failure; every refused
+     * commit left a ~128 MiB region behind, sixteen of them filled the
+     * 2 GiB user range, and from then on even a commit that would fit
+     * found no address — the heap never got its block and the title
+     * faulted copying into the NULL it was handed. */
+    Region *added = NULL;
     /* A commit at no address reserves the range too (VirtualAlloc(NULL, n, MEM_COMMIT)). */
     if (type & MEM_RESERVE || !base) {
         if (base) {
@@ -294,7 +303,7 @@ static uint64_t NtAllocateVirtualMemory(NcKernel *k, NcFrame *f, const uint32_t 
                 return NC_STATUS_NO_MEMORY;
             }
         }
-        if (!add_region(base, size, a[4], false)) {
+        if (!(added = add_region(base, size, a[4], false))) {
             return NC_STATUS_NO_MEMORY;
         }
     } else {
@@ -311,6 +320,12 @@ static uint64_t NtAllocateVirtualMemory(NcKernel *k, NcFrame *f, const uint32_t 
     if ((type & MEM_COMMIT) && !commit(k, base, size, !(type & MEM_NOZERO))) {
         nc_log("hakuX-native-mm", "commit %08x+%x: out of physical memory", base, size);
         log_holders(k, "out of memory");
+        if (added) {
+            /* Roll the reservation back (and any pages a partial commit
+             * mapped): a failed allocate leaves nothing behind. */
+            decommit(k, base, size);
+            *added = g_regions[--g_nregions];
+        }
         return NC_STATUS_NO_MEMORY;
     }
     nc_vm_wr32(k->vm, a[0], base);
