@@ -130,6 +130,10 @@ fun SettingsScreen(
   var showHitches by remember { mutableStateOf(prefs.showHitches) }
   var scaleHalfSteps by remember { mutableIntStateOf(prefs.renderScaleHalfSteps) }
   var lsfgDllPath by remember { mutableStateOf(prefs.lsfgDllPath) }
+  var lsfgEnabled by remember { mutableStateOf(prefs.lsfgEnabled) }
+  var lsfgMultiplier by remember { mutableIntStateOf(prefs.lsfgMultiplier) }
+  var lsfgPerformance by remember { mutableStateOf(prefs.lsfgPerformanceMode) }
+  var lsfgFlowScale by remember { mutableIntStateOf(prefs.lsfgFlowScalePercent) }
   var anisotropyEnabled by remember { mutableStateOf(prefs.anisotropyEnabled) }
   var anisotropyLevel by remember { mutableIntStateOf(prefs.anisotropyLevel) }
   var aspect by remember { mutableStateOf(prefs.aspectRatio) }
@@ -685,6 +689,40 @@ fun SettingsScreen(
         modifier = Modifier.clickable { pickCustomTexturesFolder.launch(customTexturesFolder) },
       )
       Section("GERAÇÃO DE QUADROS")
+      SwitchItem(
+        title = "Lossless Scaling (LSFG)",
+        summary = "Geração de quadros aplicada ao iniciar o jogo. Requer a Lossless.dll importada abaixo.",
+        checked = lsfgEnabled,
+        onChange = { lsfgEnabled = it; prefs.lsfgEnabled = it },
+      )
+      GraphicsSlider(
+        title = "Multiplicador de quadros",
+        valueLabel = "${lsfgMultiplier}×",
+        value = lsfgMultiplier.toFloat(),
+        valueRange = 2f..4f,
+        steps = 1,
+        startLabel = "2×",
+        endLabel = "4×",
+        onValueChange = { lsfgMultiplier = it.toInt().coerceIn(2, 4); prefs.lsfgMultiplier = lsfgMultiplier },
+        enabled = lsfgEnabled,
+      )
+      SwitchItem(
+        title = "Modo desempenho do LSFG",
+        summary = if (lsfgPerformance) "Ativado · menor custo de GPU" else "Desativado · prioriza qualidade",
+        checked = lsfgPerformance,
+        onChange = { lsfgPerformance = it; prefs.lsfgPerformanceMode = it },
+      )
+      GraphicsSlider(
+        title = "Flow Scale do LSFG",
+        valueLabel = "$lsfgFlowScale%",
+        value = lsfgFlowScale.toFloat(),
+        valueRange = 25f..100f,
+        steps = 2,
+        startLabel = "25%",
+        endLabel = "100%",
+        onValueChange = { lsfgFlowScale = it.toInt().coerceIn(25, 100); prefs.lsfgFlowScalePercent = lsfgFlowScale; lsfgFlowScale = prefs.lsfgFlowScalePercent },
+        enabled = lsfgEnabled,
+      )
       ListItem(
         headlineContent = { Text("Lossless Scaling · Frame Generation") },
         supportingContent = {

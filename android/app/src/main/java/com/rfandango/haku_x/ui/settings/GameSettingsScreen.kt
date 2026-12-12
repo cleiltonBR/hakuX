@@ -174,7 +174,7 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit, onPla
 
       SwitchItem(
         title = "Usar configurações globais",
-        summary = if (useGlobal) "Este jogo segue as configurações do app" else "Desligue para personalizar só este jogo",
+        summary = if (useGlobal) "Este jogo segue as configurações do app · toque numa opção abaixo para personalizar só este jogo" else "Este jogo usa valores próprios · ligue para voltar às configurações do app",
         checked = useGlobal,
         onChange = { on ->
           if (on) {
@@ -189,7 +189,7 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit, onPla
       ListItem(
         headlineContent = { Text("Capa 3D personalizada") },
         supportingContent = { Text(if (values[GameSetting.CUSTOM_3D_COVER] != null) "Imagem escolhida do armazenamento do celular" else "Usar a capa automática ou escolher uma imagem do celular") },
-        modifier = Modifier.clickable(enabled = !useGlobal) { coverPicker.launch(arrayOf("image/*")) },
+        modifier = Modifier.clickable { useGlobal = false; coverPicker.launch(arrayOf("image/*")) },
       )
       if (values[GameSetting.CUSTOM_3D_COVER] != null) {
         TextButton(onClick = {
@@ -210,7 +210,7 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit, onPla
             },
           )
         },
-        modifier = Modifier.clickable(enabled = !useGlobal) { customTexturesFolderPicker.launch(null) },
+        modifier = Modifier.clickable { useGlobal = false; customTexturesFolderPicker.launch(null) },
       )
       if (values[GameSetting.CUSTOM_TEXTURES_FOLDER] != null) {
         TextButton(
@@ -237,7 +237,7 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit, onPla
                 Text(stringResource(R.string.game_settings_global, item.label(item.global(prefs))))
               }
             },
-            modifier = Modifier.clickable(enabled = !useGlobal) { editing = item },
+            modifier = Modifier.clickable { useGlobal = false; editing = item },
           )
         }
       }
